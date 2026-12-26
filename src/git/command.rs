@@ -1,0 +1,1 @@
+//! Starts git, read-only.

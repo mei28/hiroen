@@ -1,0 +1,305 @@
+//! What hiroen knows about a repository. Every type here is a plain value: no I/O, no styling.
+
+use std::{
+    ffi::{OsStr, OsString},
+    ops::Range,
+    path::PathBuf,
+};
+
+/// A path as git printed it, relative to the top of the work tree. The bytes are kept so that
+/// a name that is not UTF-8 still reaches git unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RepoPath(OsString);
+
+impl RepoPath {
+    pub fn new(path: impl Into<OsString>) -> Self {
+        Self(path.into())
+    }
+
+    pub fn as_os_str(&self) -> &OsStr {
+        &self.0
+    }
+
+    /// For the screen and the clipboard. Bytes that are not UTF-8 become U+FFFD.
+    pub fn display(&self) -> String {
+        self.0.to_string_lossy().into_owned()
+    }
+}
+
+/// A full object name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Sha(String);
+
+impl Sha {
+    pub fn new(hex: impl Into<String>) -> Self {
+        Self(hex.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Seconds since the Unix epoch, as git records them.
+pub type Timestamp = i64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    TypeChanged,
+    Unmerged,
+    /// On disk, not ignored, and unknown to git.
+    Untracked,
+}
+
+/// How much of a file changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Churn {
+    Lines {
+        added: u32,
+        removed: u32,
+    },
+    Binary,
+    /// An untracked file too large to count on every refresh.
+    Large {
+        bytes: u64,
+    },
+    /// An untracked directory that is a repository of its own.
+    NestedRepository,
+    /// An untracked file that could not be read, with the reason.
+    Unreadable(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub path: RepoPath,
+    /// Where a renamed file came from.
+    pub old_path: Option<RepoPath>,
+    pub kind: ChangeKind,
+    /// Some of the change is in the index. Always false for a file of a commit.
+    pub staged: bool,
+    pub churn: Churn,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefLabel {
+    Local(String),
+    Remote(String),
+    Tag(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub sha: Sha,
+    /// The abbreviation git chose, unique in this repository.
+    pub short: String,
+    /// Kept for the history graph planned for version 2; more than one marks a merge.
+    pub parents: Vec<Sha>,
+    pub author: String,
+    pub time: Timestamp,
+    pub refs: Vec<RefLabel>,
+    pub subject: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitDetail {
+    pub commit: Commit,
+    /// The message without its subject. Empty when there is none.
+    pub body: String,
+    /// Against the first parent, or against nothing for a root commit.
+    pub files: Vec<ChangedFile>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Divergence {
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Head {
+    /// Also a branch without a commit yet: the overview then has no commits.
+    Branch {
+        name: String,
+        upstream: Option<Divergence>,
+    },
+    Detached {
+        short: String,
+    },
+}
+
+/// Where a branch stands against the base branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Base,
+    /// Its tip is an ancestor of the base. A squash merge does not show here.
+    Merged,
+    Diverged(Divergence),
+    /// The repository has no branch hiroen takes as the base.
+    NoBase,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    pub name: String,
+    pub tip: Sha,
+    pub time: Timestamp,
+    pub subject: String,
+    /// Checked out in this work tree.
+    pub current: bool,
+    pub standing: Standing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchDetail {
+    pub branch: Branch,
+    /// The name of the base branch, when there is one.
+    pub base: Option<String>,
+    /// Only the commits missing from the base when the branch has diverged, otherwise its
+    /// whole history.
+    pub commits: Vec<Commit>,
+    /// From the merge base to the tip. Empty unless the branch has diverged.
+    pub files: Vec<ChangedFile>,
+    /// Where the diverged branch left the base.
+    pub merge_base: Option<Sha>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: PathBuf,
+    /// None when its HEAD is detached.
+    pub branch: Option<String>,
+    /// The one hiroen was opened in.
+    pub current: bool,
+    pub state: WorktreeState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorktreeState {
+    Ready {
+        changes: usize,
+        /// Against the base branch.
+        divergence: Option<Divergence>,
+        /// Of its last commit. None before the first one.
+        time: Option<Timestamp>,
+    },
+    /// git still lists it, but its directory is gone.
+    Missing,
+    /// git could not read it, with what git said.
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overview {
+    pub head: Head,
+    /// Everything that differs from the last commit, tracked files first, then untracked.
+    pub changes: Vec<ChangedFile>,
+    pub commit_total: usize,
+    /// The newest commits, at most [`RECENT_COMMITS`].
+    pub recent: Vec<Commit>,
+    /// The current branch first, then the most recent first.
+    pub branches: Vec<Branch>,
+    /// The current worktree first, then in git's order.
+    pub worktrees: Vec<Worktree>,
+}
+
+pub const RECENT_COMMITS: usize = 8;
+
+/// The two sides of a diff.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum DiffRange {
+    /// The last commit against the files on disk.
+    Uncommitted,
+    /// Nothing against an untracked file on disk.
+    Untracked,
+    /// A commit against its first parent, or against nothing for a root commit.
+    Commit(Sha),
+    Between {
+        old: Sha,
+        new: Sha,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DiffTarget {
+    pub path: RepoPath,
+    pub old_path: Option<RepoPath>,
+    pub range: DiffRange,
+}
+
+/// Everything a page can ask about the repository.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Query {
+    Overview,
+    /// All commits of the current HEAD.
+    History,
+    Commit(Sha),
+    /// A local branch, by name.
+    Branch(String),
+    Diff(DiffTarget),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Overview(Overview),
+    History(Vec<Commit>),
+    Commit(CommitDetail),
+    Branch(BranchDetail),
+    Diff(Patch),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Patch {
+    pub hunks: Vec<Hunk>,
+    /// What git says beside the lines: a mode change, a rename, a binary file.
+    pub notes: Vec<String>,
+    /// The patch was longer than hiroen reads, so the end is missing.
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hunk {
+    pub new_start: u32,
+    /// What follows the second `@@`, usually the enclosing function.
+    pub context: String,
+    pub lines: Vec<PatchLine>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchLine {
+    pub kind: LineKind,
+    /// The line number on the old side. For an added line, the next old line.
+    pub old: u32,
+    /// The line number on the new side. For a removed line, the next new line, which is where
+    /// `path:line` should lead.
+    pub new: u32,
+    /// Without the leading marker and the newline. Tabs are kept.
+    pub text: String,
+    /// Byte ranges of `text` that differ from the line it is paired with.
+    pub emphasis: Vec<Range<usize>>,
+}
+
+/// What a stretch of source code is, independent of the color it gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Syntax {
+    Comment,
+    String,
+    Constant,
+    Keyword,
+    Type,
+    Function,
+}
+
+/// The colored stretches of one patch line, in order and not overlapping. Text outside them
+/// is plain.
+pub type SyntaxSpans = Vec<(Range<usize>, Syntax)>;
