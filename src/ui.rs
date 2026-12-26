@@ -88,18 +88,18 @@ impl Canvas<'_> {
     fn row(&mut self, area: Rect, row: &Row, selected: bool) {
         self.buffer
             .set_style(area, self.theme.row(row.tint, selected));
-        if selected {
-            // A diff line keeps its tint, so the selection shows on its number instead.
-            if row.tint.is_some() {
-                let number = Rect {
-                    width: area.width.min(MARGIN + number_width(row)),
-                    ..area
-                };
-                self.buffer.set_style(number, self.theme.row(None, true));
-            }
-            self.put(area, &[Span::new(Role::Bar, "▎")], None);
-        }
         self.put_both(within_margins(area), &row.left, &row.right, row.tint);
+        if !selected {
+            return;
+        }
+        if row.tint.is_some() {
+            let number = Rect {
+                width: area.width.min(MARGIN + number_width(row)),
+                ..area
+            };
+            self.buffer.set_style(number, self.theme.selected_number());
+        }
+        self.put(area, &[Span::new(Role::Bar, "▎")], None);
     }
 
     fn footer(&mut self, area: Rect, view: &View, height: u16) {

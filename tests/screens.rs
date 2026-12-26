@@ -1130,16 +1130,13 @@ fn changed_lines_and_words_have_their_backgrounds() {
 
     let selection = theme.row(None, true).bg;
     assert_eq!(session.style_at("fn paint()").bg, selection);
+    assert_eq!(session.style_at("9   fn").fg, Some(Color::Indexed(8)));
     session.press_all([Down, Down]);
     assert_eq!(session.style_at("▎").bg, selection);
-    assert_eq!(
-        session.style_at("10 +").bg,
-        selection,
-        "the number shows the selection"
-    );
-    assert_eq!(
-        session.style_at("let width = 120").bg,
-        added,
-        "the line keeps its tint"
-    );
+    assert_eq!(session.style_at("▎").fg, Some(Color::Indexed(1)));
+    let number = session.style_at("10 +");
+    assert_eq!(number.bg, selection, "the number shows the selection");
+    assert_eq!(number.fg, Some(Color::Reset), "and is not dimmed");
+    let code = session.style_at("let width = 120");
+    assert_eq!(code.bg, added, "the line keeps its tint");
 }

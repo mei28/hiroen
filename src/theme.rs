@@ -113,6 +113,12 @@ impl Theme {
         }
     }
 
+    /// The line number of a selected line whose tint leaves no room for the selection.
+    pub fn selected_number(&self) -> Style {
+        let style = self.row(None, true).fg(Color::Reset);
+        style.add_modifier(Modifier::BOLD)
+    }
+
     pub fn changed_words(&self, tint: Tint) -> Style {
         match (&self.backgrounds, tint) {
             (Some(backgrounds), Tint::Added) => Style::new().bg(backgrounds.added_words),
