@@ -113,10 +113,9 @@ impl Terminal {
     fn wait_until(&self, what: &str, is_true: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         while !is_true(self) {
-            assert!(
-                !self.hiroen.as_ref().unwrap().is_finished(),
-                "hiroen ended before {what}"
-            );
+            // None once the test has waited for the end itself.
+            let has_ended = self.hiroen.as_ref().is_some_and(JoinHandle::is_finished);
+            assert!(!has_ended, "hiroen ended before {what}");
             assert!(
                 start.elapsed() < Duration::from_secs(10),
                 "{what} did not happen. The screen:\n{}",
@@ -283,6 +282,27 @@ fn held_keys_do_not_queue_up_frames() {
         "moving asks git nothing"
     );
     terminal.send(b"q");
+    terminal.end().unwrap();
+}
+
+/// A busy machine can cut a run of held keys anywhere and bring the rest late.
+#[test]
+fn held_arrow_keys_that_are_cut_in_two_are_not_escape() {
+    let mut terminal = Terminal::start(false);
+    terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
+    terminal.send(b"\x1b[B\x1b[B\x1b");
+    thread::sleep(Duration::from_millis(100));
+    terminal.send(b"[B");
+    terminal.wait_until("the fourth row", |t| t.selected().contains("float.lua"));
+    terminal.send(b"q");
+    terminal.end().unwrap();
+}
+
+#[test]
+fn escape_right_after_another_key_still_leaves() {
+    let mut terminal = Terminal::start(false);
+    terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
+    terminal.send(b"j\x1b");
     terminal.end().unwrap();
 }
 

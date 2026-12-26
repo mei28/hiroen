@@ -45,6 +45,9 @@ const REST_PER_CPU_TIME: u32 = 100;
 
 /// How long an escape may be the start of a sequence before it is the Escape key.
 const ESCAPE_WAITS: Duration = Duration::from_millis(25);
+/// The same for an escape that came right behind other input. Held arrow keys on a busy machine
+/// are cut anywhere, and taking the cut for the Escape key would close hiroen.
+const CUT_ESCAPE_WAITS: Duration = Duration::from_millis(250);
 
 /// What hiroen learns about its surroundings before it starts.
 pub struct Setup {
@@ -219,8 +222,13 @@ where
         match message {
             Message::Input(bytes) => {
                 let inputs = self.parser.feed(&bytes);
+                let wait = if bytes.len() > 1 {
+                    CUT_ESCAPE_WAITS
+                } else {
+                    ESCAPE_WAITS
+                };
                 let has_escape = self.parser.has_escape();
-                self.escape_until = has_escape.then(|| Instant::now() + ESCAPE_WAITS);
+                self.escape_until = has_escape.then(|| Instant::now() + wait);
                 for input in inputs {
                     if self.handle_input(input)?.is_break() {
                         return Ok(ControlFlow::Break(()));
