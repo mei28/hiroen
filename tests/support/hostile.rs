@@ -3,13 +3,18 @@
 
 use std::{
     collections::BTreeMap,
-    fs, io,
-    net::TcpListener,
+    fs,
+    net::{SocketAddr, TcpListener},
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, symlink},
     },
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
     time::{Duration, SystemTime},
 };
 
@@ -24,8 +29,8 @@ pub struct Hostile {
     pub fixture: Fixture,
     /// Every program that is started by a setting leaves a file here.
     marks: tempfile::TempDir,
-    /// The only remote.
-    remote: TcpListener,
+    /// Whether somebody has connected to the only remote.
+    contacted: Arc<AtomicBool>,
     /// The commit whose old file is missing from the partial clone.
     pub incomplete: Sha,
 }
@@ -83,15 +88,14 @@ impl Hostile {
         fixture.commit("submodule");
         fixture.git(&["worktree", "add", "--quiet", "../tree", "ahead"]);
 
-        let remote = TcpListener::bind("127.0.0.1:0").unwrap();
-        remote.set_nonblocking(true).unwrap();
+        let (remote, contacted) = listen();
         let hostile = Self {
             fixture,
             marks: tempfile::tempdir().unwrap(),
-            remote,
+            contacted,
             incomplete,
         };
-        hostile.make_a_partial_clone(&missing);
+        hostile.make_a_partial_clone(&missing, remote);
         hostile.change_the_work_tree();
         hostile
     }
@@ -127,12 +131,11 @@ impl Hostile {
         }
     }
 
-    fn make_a_partial_clone(&self, missing: &Sha) {
+    fn make_a_partial_clone(&self, missing: &Sha, remote: SocketAddr) {
         let (directory, file) = missing.as_str().split_at(2);
         let object = Path::new(".git/objects").join(directory).join(file);
         fs::remove_file(self.fixture.root().join(object)).unwrap();
-        let address = self.remote.local_addr().unwrap();
-        let url = format!("git://{address}/repository");
+        let url = format!("git://{remote}/repository");
         for (key, value) in [
             ("core.repositoryFormatVersion", "1"),
             ("extensions.partialClone", "origin"),
@@ -233,14 +236,24 @@ impl Hostile {
         started
     }
 
-    /// Whether somebody has connected to the remote since the last call.
     pub fn was_contacted(&self) -> bool {
-        match self.remote.accept() {
-            Ok(_) => true,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
-            Err(error) => panic!("{error}"),
-        }
+        self.contacted.load(Ordering::SeqCst)
     }
+}
+
+/// A server that remembers every connection and closes it at once.
+fn listen() -> (SocketAddr, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let contacted = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&contacted);
+    thread::spawn(move || {
+        for connection in listener.incoming() {
+            seen.store(true, Ordering::SeqCst);
+            drop(connection);
+        }
+    });
+    (address, contacted)
 }
 
 /// Puts a signature on the last commit. Nobody could verify it, but git starts gpg to try.

@@ -3,12 +3,12 @@
 pub mod hostile;
 
 use std::{
+    cell::Cell,
     ffi::OsStr,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
-    sync::atomic::{AtomicI64, Ordering},
 };
 
 use hiroen::{git::Repository, model::Sha};
@@ -22,7 +22,7 @@ pub const HOUR: i64 = 3600;
 /// beside it.
 pub struct Fixture {
     directory: TempDir,
-    commits: AtomicI64,
+    commits: Cell<i64>,
 }
 
 impl Fixture {
@@ -34,7 +34,7 @@ impl Fixture {
     pub fn with_object_format(format: &str) -> Self {
         let fixture = Self {
             directory: TempDir::new().unwrap(),
-            commits: AtomicI64::new(0),
+            commits: Cell::new(0),
         };
         fs::create_dir(fixture.root()).unwrap();
         let format = format!("--object-format={format}");
@@ -100,12 +100,9 @@ impl Fixture {
         if arguments.first().is_some_and(|name| {
             ["commit", "merge", "commit-tree"].contains(&name.as_ref().to_str().unwrap())
         }) {
-            self.commits.fetch_add(1, Ordering::Relaxed);
+            self.commits.set(self.commits.get() + 1);
         }
-        let date = format!(
-            "{} +0900",
-            FIRST_COMMIT + HOUR * (self.commits.load(Ordering::Relaxed) - 1)
-        );
+        let date = format!("{} +0900", FIRST_COMMIT + HOUR * (self.commits.get() - 1));
         Command::new("git")
             .args(arguments)
             .current_dir(directory)

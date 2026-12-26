@@ -1203,20 +1203,9 @@ fn plain_git_falls_for_every_trap_in_the_hostile_repository() {
     assert_eq!(starts(&["log"]), ["gpg"]);
 
     assert!(!hostile.was_contacted());
-    let contacted = std::thread::scope(|scope| {
-        let show = scope.spawn(|| {
-            let commit = hostile.incomplete.as_str();
-            fixture.git_in(&fixture.root(), &["show", commit])
-        });
-        let mut contacted = false;
-        // git waits for an answer until the connection is closed, which `was_contacted` does.
-        while !show.is_finished() {
-            contacted |= hostile.was_contacted();
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        contacted
-    });
-    assert!(contacted);
+    let commit = hostile.incomplete.as_str();
+    fixture.git_in(&fixture.root(), &["show", commit]);
+    assert!(hostile.was_contacted());
 }
 
 #[test]
