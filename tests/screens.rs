@@ -1156,3 +1156,15 @@ fn changed_lines_and_words_have_their_backgrounds() {
     let code = session.style_at("let width = 120");
     assert_eq!(code.bg, added, "the line keeps its tint");
 }
+
+#[test]
+fn one_of_something_is_not_written_as_many() {
+    let mut world = World::new();
+    world.overview.changes.truncate(1);
+    world.overview.recent.truncate(1);
+    world.overview.commit_total = 1;
+    let mut session = Session::open(world, 100, 34);
+    let lines = session.lines();
+    assert!(lines[0].contains("   1 file  "), "{}", lines[0]);
+    assert_eq!(lines[7], "      all 1 commit ›");
+}

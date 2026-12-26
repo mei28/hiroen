@@ -230,7 +230,7 @@ fn overview_header(overview: &Overview) -> Vec<Span> {
 }
 
 fn all_commits_row(overview: &Overview) -> Row {
-    let total = overview.commit_total;
+    let total = count(overview.commit_total, "commit");
     Row {
         kind: Kind::Item(Item {
             id: RowId::AllCommits,
@@ -240,10 +240,7 @@ fn all_commits_row(overview: &Overview) -> Row {
             }),
             copy: None,
         }),
-        ..Row::text(vec![Span::new(
-            Role::Dim,
-            format!("    all {total} commits ›"),
-        )])
+        ..Row::text(vec![Span::new(Role::Dim, format!("    all {total} ›"))])
     }
 }
 
