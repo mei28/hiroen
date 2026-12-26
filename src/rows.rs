@@ -1,1 +1,733 @@
 //! Answers to rows: what each page shows.
+
+use std::{
+    fmt::Display,
+    path::{Path, PathBuf},
+};
+
+use crate::{
+    git::GitError,
+    model::{
+        Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail, DiffRange,
+        DiffTarget, Divergence, Head, LineKind, Overview, Patch, PatchLine, Query, RefLabel,
+        RepoPath, Sha, Standing, SyntaxSpans, Timestamp, Worktree, WorktreeState,
+    },
+    text,
+    theme::{Role, Tint},
+};
+
+/// Text with a role. Its text is always clean, so a control character from git cannot reach
+/// the terminal through a row, a header or the footer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    text: String,
+    pub role: Role,
+    /// Differs from the line it is paired with.
+    pub changed: bool,
+}
+
+impl Span {
+    pub fn new(role: Role, text: impl AsRef<str>) -> Self {
+        Self {
+            text: text::clean(text.as_ref()),
+            role,
+            changed: false,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub left: Vec<Span>,
+    /// Kept at the right edge.
+    pub right: Vec<Span>,
+    pub tint: Option<Tint>,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A section heading. Tab goes to the first item after it.
+    Heading,
+    /// The first line of a hunk. Tab treats it like a heading.
+    Hunk,
+    Text,
+    /// The only kind that can be selected.
+    Item(Item),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub id: RowId,
+    pub open: Option<Open>,
+    pub copy: Option<String>,
+}
+
+/// What a row stands for. Two answers to the same query give the same thing the same id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowId {
+    /// One path can be both deleted in the index and untracked on disk.
+    File {
+        path: RepoPath,
+        untracked: bool,
+    },
+    Commit(Sha),
+    AllCommits,
+    Branch(String),
+    Worktree(PathBuf),
+    /// A diff line, by the old side, because an edit moves only the new side. `added` counts
+    /// the added lines before the old line `old`, from 1; it is 0 for the old line itself.
+    Line {
+        old: u32,
+        added: u32,
+    },
+}
+
+/// What Right does on a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Open {
+    Page {
+        query: Query,
+        header: Vec<Span>,
+    },
+    /// There is no page to open, and this is why.
+    Say(&'static str),
+}
+
+/// What a page shows: the text after the repository's name, and the rows.
+pub struct Page {
+    pub header: Vec<Span>,
+    pub rows: Vec<Row>,
+}
+
+impl Row {
+    fn text(left: Vec<Span>) -> Self {
+        Self {
+            left,
+            right: vec![],
+            tint: None,
+            kind: Kind::Text,
+        }
+    }
+
+    fn blank() -> Self {
+        Self::text(vec![])
+    }
+
+    fn heading(title: impl AsRef<str>, count: Option<usize>) -> Self {
+        let mut left = vec![Span::new(Role::Heading, title)];
+        if let Some(count) = count {
+            left.push(Span::new(Role::Dim, format!(" {count}")));
+        }
+        Self {
+            kind: Kind::Heading,
+            ..Self::text(left)
+        }
+    }
+
+    pub fn id(&self) -> Option<&RowId> {
+        match &self.kind {
+            Kind::Item(item) => Some(&item.id),
+            Kind::Heading | Kind::Hunk | Kind::Text => None,
+        }
+    }
+
+    pub fn item(&self) -> Option<&Item> {
+        match &self.kind {
+            Kind::Item(item) => Some(item),
+            Kind::Heading | Kind::Hunk | Kind::Text => None,
+        }
+    }
+}
+
+pub fn loading() -> Vec<Row> {
+    vec![message(Role::Dim, "読み込み中…")]
+}
+
+pub fn failure(error: &GitError) -> Vec<Row> {
+    let lines = error.to_string();
+    lines
+        .lines()
+        .map(|line| message(Role::Error, line))
+        .collect()
+}
+
+fn message(role: Role, text: &str) -> Row {
+    Row::text(vec![Span::new(role, format!("  {text}"))])
+}
+
+pub fn overview(overview: &Overview, home: Option<&Path>, now: Timestamp) -> Page {
+    let mut rows = vec![Row::heading("CHANGES", Some(overview.changes.len()))];
+    rows.extend(overview.changes.iter().map(|file| {
+        let range = match file.kind {
+            ChangeKind::Untracked => DiffRange::Untracked,
+            _ => DiffRange::Uncommitted,
+        };
+        file_row(file, Some(range))
+    }));
+
+    rows.push(Row::blank());
+    rows.push(Row::heading("COMMITS", Some(overview.commit_total)));
+    rows.extend(overview.recent.iter().map(|commit| commit_row(commit, now)));
+    if overview.commit_total > 0 {
+        rows.push(all_commits_row(overview));
+    }
+
+    rows.push(Row::blank());
+    rows.push(Row::heading("BRANCHES", Some(overview.branches.len())));
+    let base = overview
+        .branches
+        .iter()
+        .find(|branch| branch.standing == Standing::Base);
+    let base = base.map(|branch| branch.name.as_str());
+    rows.extend(
+        overview
+            .branches
+            .iter()
+            .map(|branch| branch_row(branch, base, now)),
+    );
+
+    rows.push(Row::blank());
+    rows.push(Row::heading("WORKTREES", Some(overview.worktrees.len())));
+    rows.extend(
+        overview
+            .worktrees
+            .iter()
+            .map(|worktree| worktree_row(worktree, home, now)),
+    );
+
+    Page {
+        header: overview_header(overview),
+        rows,
+    }
+}
+
+fn overview_header(overview: &Overview) -> Vec<Span> {
+    let mut header = match &overview.head {
+        Head::Branch { name, upstream } => {
+            let mut spans = vec![Span::new(Role::Current, name)];
+            if let Some(Divergence { ahead, behind }) = upstream {
+                spans.push(Span::new(Role::Dim, format!(" ↑{ahead}")));
+                if *behind > 0 {
+                    spans.push(Span::new(Role::Dim, format!(" ↓{behind}")));
+                }
+            }
+            spans
+        }
+        Head::Detached { short } => vec![
+            Span::new(Role::Dim, "detached "),
+            Span::new(Role::Current, short),
+        ],
+    };
+    let files = count(overview.changes.len(), "file");
+    header.push(Span::new(Role::Plain, format!("   {files}  ")));
+    header.extend(total_churn(&overview.changes));
+    header
+}
+
+fn all_commits_row(overview: &Overview) -> Row {
+    let total = overview.commit_total;
+    Row {
+        kind: Kind::Item(Item {
+            id: RowId::AllCommits,
+            open: Some(Open::Page {
+                query: Query::History,
+                header: history_header(&overview.head),
+            }),
+            copy: None,
+        }),
+        ..Row::text(vec![Span::new(
+            Role::Dim,
+            format!("    all {total} commits ›"),
+        )])
+    }
+}
+
+/// The history is asked without a name, so its header comes from the overview.
+pub fn history_header(head: &Head) -> Vec<Span> {
+    let name = match head {
+        Head::Branch { name, .. } => name,
+        Head::Detached { short } => short,
+    };
+    header(format!("COMMITS  {name}"), vec![])
+}
+
+pub fn history(commits: &[Commit], now: Timestamp) -> Vec<Row> {
+    commits
+        .iter()
+        .map(|commit| commit_row(commit, now))
+        .collect()
+}
+
+fn header(title: impl AsRef<str>, note: Vec<Span>) -> Vec<Span> {
+    let mut spans = vec![Span::new(Role::Strong, title)];
+    if !note.is_empty() {
+        spans.push(Span::new(Role::Plain, "   "));
+        spans.extend(note);
+    }
+    spans
+}
+
+fn commit_row(commit: &Commit, now: Timestamp) -> Row {
+    let mut left = vec![if commit.parents.len() > 1 {
+        Span::new(Role::MergeCommit, "  ◆ ")
+    } else {
+        Span::new(Role::Dim, "  ● ")
+    }];
+    left.extend(ref_labels(commit));
+    left.push(Span::new(Role::Plain, &commit.subject));
+    let age = text::short_age(commit.time, now);
+    let padding = " ".repeat(4_usize.saturating_sub(text::width(&age)));
+    Row {
+        right: vec![Span::new(
+            Role::Dim,
+            format!("{}  {padding}{age}", commit.short),
+        )],
+        kind: Kind::Item(Item {
+            id: RowId::Commit(commit.sha.clone()),
+            open: Some(Open::Page {
+                query: Query::Commit(commit.sha.clone()),
+                header: commit_header(commit, now),
+            }),
+            copy: Some(commit.sha.as_str().to_owned()),
+        }),
+        ..Row::text(left)
+    }
+}
+
+fn commit_header(commit: &Commit, now: Timestamp) -> Vec<Span> {
+    let age = text::short_age(commit.time, now);
+    header(
+        format!("COMMIT  {}", commit.short),
+        vec![Span::new(Role::Dim, format!("{}  {age}", commit.author))],
+    )
+}
+
+fn ref_labels(commit: &Commit) -> Vec<Span> {
+    let labels = commit.refs.iter().flat_map(|label| {
+        let (role, name) = match label {
+            RefLabel::Local(name) => (Role::LocalRef, name),
+            RefLabel::Remote(name) => (Role::RemoteRef, name),
+            RefLabel::Tag(name) => (Role::TagRef, name),
+        };
+        [
+            Span::new(Role::Frame, "["),
+            Span::new(role, name),
+            Span::new(Role::Frame, "] "),
+        ]
+    });
+    labels.collect()
+}
+
+pub fn commit(detail: &CommitDetail, now: Timestamp) -> Page {
+    let CommitDetail {
+        commit,
+        body,
+        files,
+    } = detail;
+    let mut title = vec![Span::new(Role::Plain, "  ")];
+    title.extend(ref_labels(commit));
+    title.push(Span::new(Role::Strong, &commit.subject));
+    let mut rows = vec![Row::text(title), Row::blank()];
+    if !body.is_empty() {
+        rows.extend(body.lines().map(|line| message(Role::Plain, line)));
+        rows.push(Row::blank());
+    }
+    let mut heading = Row::heading("FILES", Some(files.len()));
+    heading.left.push(Span::new(Role::Plain, "  "));
+    heading.left.extend(total_churn(files));
+    rows.push(heading);
+    let range = DiffRange::Commit(commit.sha.clone());
+    rows.extend(files.iter().map(|file| file_row(file, Some(range.clone()))));
+    Page {
+        header: commit_header(commit, now),
+        rows,
+    }
+}
+
+fn branch_row(branch: &Branch, base: Option<&str>, now: Timestamp) -> Row {
+    let name = &branch.name;
+    let left = vec![
+        if branch.current {
+            Span::new(Role::Current, format!("  ● {name}"))
+        } else {
+            Span::new(Role::Plain, format!("    {name}"))
+        },
+        Span::new(Role::Dim, format!("  {}", branch.subject)),
+    ];
+    let mut right = match branch.standing {
+        Standing::Merged => vec![Span::new(Role::Dim, "merged  ")],
+        Standing::Diverged(divergence) => {
+            let mut spans = standing_counts(divergence);
+            spans.push(Span::new(Role::Dim, "  "));
+            spans
+        }
+        Standing::Base | Standing::NoBase => vec![],
+    };
+    right.push(Span::new(Role::Dim, text::long_age(branch.time, now)));
+    Row {
+        right,
+        kind: Kind::Item(Item {
+            id: RowId::Branch(name.clone()),
+            open: Some(Open::Page {
+                query: Query::Branch(name.clone()),
+                header: branch_header(branch, base),
+            }),
+            copy: Some(name.clone()),
+        }),
+        ..Row::text(left)
+    }
+}
+
+fn standing_counts(Divergence { ahead, behind }: Divergence) -> Vec<Span> {
+    vec![
+        Span::new(Role::Added, format!("↑{ahead}")),
+        Span::new(Role::Dim, format!(" ↓{behind}")),
+    ]
+}
+
+/// `base` is None when the base is no local branch and the branch itself is not loaded yet.
+fn branch_header(branch: &Branch, base: Option<&str>) -> Vec<Span> {
+    let name = &branch.name;
+    let note = match branch.standing {
+        Standing::Base => return header(format!("COMMITS  {name}"), vec![]),
+        Standing::NoBase => return header(format!("BRANCH  {name}"), vec![]),
+        Standing::Merged => match base {
+            Some(base) => format!("merged into {base}"),
+            None => "merged".to_owned(),
+        },
+        Standing::Diverged(Divergence { ahead, behind }) => match base {
+            Some(base) => format!("↑{ahead} ↓{behind}  from {base}"),
+            None => format!("↑{ahead} ↓{behind}"),
+        },
+    };
+    header(format!("BRANCH  {name}"), vec![Span::new(Role::Dim, note)])
+}
+
+pub fn branch(detail: &BranchDetail, now: Timestamp) -> Page {
+    let base = detail.base.as_deref();
+    let base_title = base.unwrap_or("base").to_uppercase();
+    let mut rows = match detail.branch.standing {
+        Standing::Base => vec![],
+        Standing::NoBase => vec![Row::heading("COMMITS", Some(detail.commits.len()))],
+        Standing::Merged => vec![Row::heading(format!("ALREADY IN {base_title}"), None)],
+        Standing::Diverged(_) => {
+            vec![Row::heading(
+                "COMMITS ONLY HERE",
+                Some(detail.commits.len()),
+            )]
+        }
+    };
+    rows.extend(detail.commits.iter().map(|commit| commit_row(commit, now)));
+    if let Standing::Diverged(_) = detail.branch.standing {
+        rows.push(Row::blank());
+        rows.push(Row::heading(format!("CHANGED SINCE {base_title}"), None));
+        let range = detail.merge_base.as_ref().map(|old| DiffRange::Between {
+            old: old.clone(),
+            new: detail.branch.tip.clone(),
+        });
+        rows.extend(
+            detail
+                .files
+                .iter()
+                .map(|file| file_row(file, range.clone())),
+        );
+    }
+    Page {
+        header: branch_header(&detail.branch, base),
+        rows,
+    }
+}
+
+fn worktree_row(worktree: &Worktree, home: Option<&Path>, now: Timestamp) -> Row {
+    let name = worktree.branch.as_deref().unwrap_or("detached");
+    let left = vec![
+        if worktree.current {
+            Span::new(Role::Current, format!("  ● {name}"))
+        } else {
+            Span::new(Role::Plain, format!("    {name}"))
+        },
+        Span::new(Role::Dim, format!("  {}", short_path(&worktree.path, home))),
+    ];
+    let right = match &worktree.state {
+        WorktreeState::Ready {
+            changes,
+            divergence,
+            time,
+        } => ready_worktree(*changes, *divergence, *time, now),
+        WorktreeState::Missing => vec![Span::new(Role::Error, "missing")],
+        WorktreeState::Failed(message) => vec![Span::new(Role::Error, message)],
+    };
+    Row {
+        right,
+        kind: Kind::Item(Item {
+            id: RowId::Worktree(worktree.path.clone()),
+            open: Some(Open::Say("worktree への切り替えは第 2 版")),
+            copy: Some(worktree.path.to_string_lossy().into_owned()),
+        }),
+        ..Row::text(left)
+    }
+}
+
+fn ready_worktree(
+    changes: usize,
+    divergence: Option<Divergence>,
+    time: Option<Timestamp>,
+    now: Timestamp,
+) -> Vec<Span> {
+    let mut parts = vec![if changes == 0 {
+        Span::new(Role::Dim, "clean")
+    } else {
+        Span::new(Role::Dim, count(changes, "change"))
+    }];
+    if let Some(Divergence { ahead, behind }) = divergence {
+        if ahead > 0 {
+            parts.push(Span::new(Role::Added, format!("  ↑{ahead}")));
+        }
+        if behind > 0 {
+            let gap = if ahead > 0 { " " } else { "  " };
+            parts.push(Span::new(Role::Dim, format!("{gap}↓{behind}")));
+        }
+    }
+    if let Some(time) = time {
+        parts.push(Span::new(
+            Role::Dim,
+            format!("  {}", text::short_age(time, now)),
+        ));
+    }
+    parts
+}
+
+fn short_path(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// `range` is None when the two sides of the file's diff are unknown, so it cannot be opened.
+fn file_row(file: &ChangedFile, range: Option<DiffRange>) -> Row {
+    let (role, letter) = match file.kind {
+        ChangeKind::Added => (Role::Added, 'A'),
+        ChangeKind::Untracked => (Role::Added, '+'),
+        ChangeKind::Modified => (Role::Modified, 'M'),
+        ChangeKind::TypeChanged => (Role::Modified, 'T'),
+        ChangeKind::Deleted => (Role::Removed, 'D'),
+        ChangeKind::Unmerged => (Role::Removed, 'U'),
+        ChangeKind::Renamed => (Role::Renamed, 'R'),
+    };
+    let path = file.path.display();
+    // A nested repository ends in a slash, and its name is what stands before it.
+    let name_start = path
+        .trim_end_matches('/')
+        .rfind('/')
+        .map_or(0, |slash| slash + 1);
+    let (directory, name) = path.split_at(name_start);
+    let left = vec![
+        Span::new(role, format!("  {letter}")),
+        Span::new(Role::Staged, if file.staged { "● " } else { "  " }),
+        Span::new(Role::Dim, directory),
+        Span::new(Role::Plain, name),
+    ];
+    let open = if file.churn == Churn::NestedRepository {
+        Some(Open::Say("別のリポジトリーなので差分はありません"))
+    } else {
+        range.map(|range| Open::Page {
+            query: Query::Diff(DiffTarget {
+                path: file.path.clone(),
+                old_path: file.old_path.clone(),
+                range,
+            }),
+            header: header(&path, churn(&file.churn)),
+        })
+    };
+    Row {
+        right: churn(&file.churn),
+        kind: Kind::Item(Item {
+            id: RowId::File {
+                path: file.path.clone(),
+                untracked: file.kind == ChangeKind::Untracked,
+            },
+            open,
+            copy: Some(path.clone()),
+        }),
+        ..Row::text(left)
+    }
+}
+
+fn churn(churn: &Churn) -> Vec<Span> {
+    match churn {
+        Churn::Lines { added, removed } => line_counts(added, removed),
+        Churn::Binary => vec![Span::new(Role::Dim, "binary")],
+        Churn::Large { bytes } => vec![Span::new(
+            Role::Dim,
+            format!("{:.1} MB", *bytes as f64 / 1e6),
+        )],
+        Churn::NestedRepository => vec![Span::new(Role::Dim, "repository")],
+        Churn::Unreadable(reason) => vec![Span::new(Role::Error, reason)],
+    }
+}
+
+fn total_churn(files: &[ChangedFile]) -> Vec<Span> {
+    let (mut all_added, mut all_removed) = (0_u64, 0_u64);
+    for file in files {
+        if let Churn::Lines { added, removed } = file.churn {
+            all_added += u64::from(added);
+            all_removed += u64::from(removed);
+        }
+    }
+    line_counts(all_added, all_removed)
+}
+
+fn line_counts(added: impl Display, removed: impl Display) -> Vec<Span> {
+    vec![
+        Span::new(Role::Added, format!("+{added}")),
+        Span::new(Role::Removed, format!(" −{removed}")),
+    ]
+}
+
+fn count(number: usize, noun: &str) -> String {
+    let plural = if number == 1 { "" } else { "s" };
+    format!("{number} {noun}{plural}")
+}
+
+static NOT_COLORED: SyntaxSpans = Vec::new();
+
+/// `syntax` holds the colors of each patch line, counted over all hunks. Lines past its end
+/// are not colored yet.
+pub fn diff(path: &RepoPath, patch: &Patch, syntax: &[SyntaxSpans]) -> Vec<Row> {
+    let mut rows: Vec<Row> = patch
+        .notes
+        .iter()
+        .map(|note| message(Role::Dim, note))
+        .collect();
+    if patch.hunks.is_empty() && rows.is_empty() {
+        rows.push(message(Role::Dim, "差分はありません"));
+    }
+    let digits = number_width(patch);
+    let mut syntax = syntax.iter();
+    for hunk in &patch.hunks {
+        if !rows.is_empty() {
+            rows.push(Row::blank());
+        }
+        let context = hunk.context.trim();
+        rows.push(Row {
+            kind: Kind::Hunk,
+            ..Row::text(vec![Span::new(
+                Role::Hunk,
+                format!("  @@ {} {context}", hunk.new_start),
+            )])
+        });
+        let mut added = 0;
+        for line in &hunk.lines {
+            added = if line.kind == LineKind::Added {
+                added + 1
+            } else {
+                0
+            };
+            let syntax = syntax.next().unwrap_or(&NOT_COLORED);
+            rows.push(line_row(path, line, added, digits, syntax));
+        }
+    }
+    if patch.truncated {
+        rows.push(Row::blank());
+        rows.push(message(
+            Role::Dim,
+            "長い差分のため、ここから先は省いています",
+        ));
+    }
+    rows
+}
+
+/// The counts of the patch itself, which may be newer than the row it was opened from. None
+/// when the patch does not hold every line.
+pub fn diff_header(path: &RepoPath, patch: &Patch) -> Option<Vec<Span>> {
+    if patch.truncated || patch.hunks.is_empty() {
+        return None;
+    }
+    let count = |kind| patch_lines(patch).filter(|line| line.kind == kind).count();
+    let counts = line_counts(count(LineKind::Added), count(LineKind::Removed));
+    Some(header(path.display(), counts))
+}
+
+pub fn patch_lines(patch: &Patch) -> impl Iterator<Item = &PatchLine> {
+    patch.hunks.iter().flat_map(|hunk| &hunk.lines)
+}
+
+fn line_row(
+    path: &RepoPath,
+    line: &PatchLine,
+    added: u32,
+    digits: usize,
+    syntax: &SyntaxSpans,
+) -> Row {
+    Row {
+        tint: match line.kind {
+            LineKind::Added => Some(Tint::Added),
+            LineKind::Removed => Some(Tint::Removed),
+            LineKind::Context => None,
+        },
+        kind: Kind::Item(Item {
+            id: RowId::Line {
+                old: line.old,
+                added,
+            },
+            open: None,
+            copy: Some(format!("{}:{}", path.display(), line.new)),
+        }),
+        ..Row::text(line_spans(line, digits, syntax))
+    }
+}
+
+/// The digits of the largest line number, at least four.
+pub fn number_width(patch: &Patch) -> usize {
+    let largest = patch_lines(patch).map(|line| line.old.max(line.new)).max();
+    largest.map_or(0, |number| number.to_string().len()).max(4)
+}
+
+/// The line number, the marker and the code of a diff line.
+pub fn line_spans(line: &PatchLine, digits: usize, syntax: &SyntaxSpans) -> Vec<Span> {
+    let (number, marker) = match line.kind {
+        LineKind::Added => (line.new, Span::new(Role::Added, "+ ")),
+        LineKind::Removed => (line.old, Span::new(Role::Removed, "- ")),
+        LineKind::Context => (line.new, Span::new(Role::Plain, "  ")),
+    };
+    let mut spans = vec![
+        Span::new(Role::LineNumber, format!("{number:>digits$} ")),
+        marker,
+    ];
+
+    let mut cuts = vec![0, line.text.len()];
+    cuts.extend(
+        syntax
+            .iter()
+            .flat_map(|(range, _)| [range.start, range.end]),
+    );
+    cuts.extend(
+        line.emphasis
+            .iter()
+            .flat_map(|range| [range.start, range.end]),
+    );
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut syntax = syntax.iter().peekable();
+    let mut emphasis = line.emphasis.iter().peekable();
+    for cut in cuts.windows(2) {
+        let (start, end) = (cut[0], cut[1]);
+        while syntax.next_if(|(range, _)| range.end <= start).is_some() {}
+        while emphasis.next_if(|range| range.end <= start).is_some() {}
+        let role = match syntax.peek() {
+            Some((range, syntax)) if range.start <= start => Role::Syntax(*syntax),
+            _ => Role::Plain,
+        };
+        let mut span = Span::new(role, &line.text[start..end]);
+        span.changed = emphasis.peek().is_some_and(|range| range.start <= start);
+        spans.push(span);
+    }
+    spans
+}

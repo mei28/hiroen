@@ -1,1 +1,188 @@
 //! Draws the top page.
+
+use std::slice;
+
+use ratatui::{Frame, buffer::Buffer, layout::Rect};
+
+use crate::{
+    app::{Footer, View},
+    keys,
+    rows::{Row, Span},
+    text,
+    theme::{Role, Theme, Tint},
+};
+
+/// Free columns at both sides. The first one holds the bar of the selected row.
+const MARGIN: u16 = 2;
+
+/// Below these heights the rules, then the header and the footer, make room for rows.
+const HEIGHT_FOR_RULES: u16 = 8;
+const HEIGHT_FOR_HEADER: u16 = 3;
+
+struct Areas {
+    header: Rect,
+    rules: [Rect; 2],
+    body: Rect,
+    footer: Rect,
+}
+
+fn areas(area: Rect) -> Areas {
+    let line = u16::from(area.height >= HEIGHT_FOR_HEADER);
+    let rule = u16::from(area.height >= HEIGHT_FOR_RULES);
+    let frame = line + rule;
+    let at = |y, height| Rect { y, height, ..area };
+    Areas {
+        header: at(area.y, line),
+        rules: [at(area.y + line, rule), at(area.bottom() - frame, rule)],
+        body: at(area.y + frame, area.height - 2 * frame),
+        footer: at(area.bottom() - line, line),
+    }
+}
+
+/// The part of the screen that holds the rows.
+pub fn body(area: Rect) -> Rect {
+    areas(area).body
+}
+
+pub fn draw(frame: &mut Frame, view: &View, theme: &Theme) {
+    let areas = areas(frame.area());
+    let mut canvas = Canvas {
+        buffer: frame.buffer_mut(),
+        theme,
+    };
+    canvas.header(areas.header, view);
+    for rule in areas.rules {
+        canvas.rule(rule);
+    }
+    let rows = view.rows.iter().enumerate().skip(view.top);
+    for (line, (index, row)) in areas.body.rows().zip(rows) {
+        canvas.row(line, row, view.selected == Some(index));
+    }
+    canvas.footer(areas.footer, view, areas.body.height);
+}
+
+struct Canvas<'a> {
+    buffer: &'a mut Buffer,
+    theme: &'a Theme,
+}
+
+impl Canvas<'_> {
+    fn header(&mut self, area: Rect, view: &View) {
+        let mut spans = if view.nested {
+            vec![Span::new(Role::Dim, format!("{} › ", view.repository))]
+        } else {
+            vec![
+                Span::new(Role::Strong, view.repository),
+                Span::new(Role::Plain, "  "),
+            ]
+        };
+        spans.extend_from_slice(view.header);
+        self.put(within_margins(area), &spans, None);
+    }
+
+    fn rule(&mut self, area: Rect) {
+        let line = Span::new(Role::Frame, "─".repeat(usize::from(area.width)));
+        self.put(area, &[line], None);
+    }
+
+    fn row(&mut self, area: Rect, row: &Row, selected: bool) {
+        self.buffer
+            .set_style(area, self.theme.row(row.tint, selected));
+        if selected {
+            // A diff line keeps its tint, so the selection shows on its number instead.
+            if row.tint.is_some() {
+                let number = Rect {
+                    width: area.width.min(MARGIN + number_width(row)),
+                    ..area
+                };
+                self.buffer.set_style(number, self.theme.row(None, true));
+            }
+            self.put(area, &[Span::new(Role::Bar, "▎")], None);
+        }
+        self.put_both(within_margins(area), &row.left, &row.right, row.tint);
+    }
+
+    fn footer(&mut self, area: Rect, view: &View, height: u16) {
+        let shown = view.top + usize::from(height);
+        let share = if view.rows.len() > usize::from(height) {
+            let percent = 100.0 * shown.min(view.rows.len()) as f64 / view.rows.len() as f64;
+            vec![Span::new(Role::Dim, format!("{}%", percent.round()))]
+        } else {
+            vec![]
+        };
+        let hints = Span::new(Role::Dim, keys::hints(view.nested));
+        let message = match view.footer {
+            Footer::Hints => &hints,
+            Footer::Message(span) => span,
+        };
+        let area = within_margins(area);
+        self.put_both(area, slice::from_ref(message), &share, None);
+    }
+
+    /// `right` keeps its place at the edge. `left` gets what remains, two columns apart.
+    fn put_both(&mut self, area: Rect, left: &[Span], right: &[Span], tint: Option<Tint>) {
+        let wanted: usize = right.iter().map(|span| text::width(span.text())).sum();
+        let right_width = u16::try_from(wanted).map_or(area.width, |wanted| wanted.min(area.width));
+        let gap = if right_width == 0 { 0 } else { 2 };
+        let left_area = Rect {
+            width: area.width.saturating_sub(right_width + gap),
+            ..area
+        };
+        let right_area = Rect {
+            x: area.right() - right_width,
+            width: right_width,
+            ..area
+        };
+        self.put(left_area, left, tint);
+        self.put(right_area, right, tint);
+    }
+
+    /// Writes `spans` into the first line of `area`, and "…" where they do not fit.
+    fn put(&mut self, area: Rect, spans: &[Span], tint: Option<Tint>) {
+        if area.is_empty() {
+            return;
+        }
+        let width = usize::from(area.width);
+        let fits = |room| {
+            let mut left = room;
+            spans.iter().all(|span| {
+                let (start, used) = text::prefix(span.text(), left);
+                left -= used;
+                start.len() == span.text().len()
+            })
+        };
+        let is_cut = !fits(width);
+        let mut room = if is_cut { width - 1 } else { width };
+        let mut x = area.x;
+        for span in spans {
+            let mut style = self.theme.text(span.role);
+            if let (true, Some(tint)) = (span.changed, tint) {
+                style = style.patch(self.theme.changed_words(tint));
+            }
+            let (start, used) = text::prefix(span.text(), room);
+            self.buffer.set_stringn(x, area.y, start, used, style);
+            x += used as u16;
+            room -= used;
+            if start.len() < span.text().len() {
+                break;
+            }
+        }
+        if is_cut {
+            let style = self.theme.text(Role::Dim);
+            self.buffer.set_stringn(x, area.y, "…", 1, style);
+        }
+    }
+}
+
+fn number_width(row: &Row) -> u16 {
+    let number = row.left.iter().find(|span| span.role == Role::LineNumber);
+    number.map_or(0, |span| text::width(span.text()) as u16)
+}
+
+fn within_margins(area: Rect) -> Rect {
+    Rect {
+        x: area.x + MARGIN.min(area.width),
+        width: area.width.saturating_sub(2 * MARGIN),
+        ..area
+    }
+}
