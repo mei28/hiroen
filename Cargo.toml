@@ -21,7 +21,9 @@ syntect = { version = "5.3.0", default-features = false, features = ["parsing", 
 thiserror = "2.0.24"
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1.14.0"
-unicode-width = "0.2.3"
+# Not used directly. ratatui 0.30 adds a cell for a halfwidth voiced mark (U+FF9E, U+FF9F), and
+# 0.2.3 started to count that cell too, which shifts the rest of the line.
+unicode-width = "=0.2.2"
 
 [dev-dependencies]
 portable-pty = "0.9.0"
