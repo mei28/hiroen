@@ -68,7 +68,8 @@ it did not.
 - The base branch is the default branch of `origin`, or else `main`, or else `master`. The branch a
   worktree was started from is not recorded by git, so worktrees are compared with the base too.
 - "Merged" means that the tip is in the history of the base. A squash merge leaves no such trace.
-  Finding one would need a comparison of patches, which version 1 does not do.
+  Finding one would need a comparison of patches, which version 1 does not do. A new branch without a
+  commit of its own shows as merged too, because git cannot tell it from one that was fast-forwarded.
 
 ## Where hiroen differs from the HTML mock
 
@@ -88,10 +89,13 @@ The cost is that a terminal without OSC 52 ignores it without a word.
 
 ## The terminal is read without crossterm's event loop
 
-`crossterm::event::read` spins when the terminal goes away: 2.58 s of CPU in 3 s after the pseudo
-terminal was closed with SIGHUP ignored. It also keeps its parser private, so keys typed while the
+`crossterm::event::read` spins when the terminal goes away. An early version that used it took 2.58 s of
+CPU in 3 s after the pseudo terminal was closed with SIGHUP ignored (one run). It also keeps its parser private, so keys typed while the
 terminal reports its colors would be lost. `src/terminal/input.rs` parses the keys instead, and a thread
 blocks in `read`.
+
+An escape that comes alone counts as the Escape key after 25 ms. One right behind other input waits
+250 ms, because a busy machine can cut a run of held arrow keys anywhere, and hiroen would close.
 
 `ratatui::Terminal` is not used either. When it is dropped after the terminal is gone it panics, and it
 can start `tput` to learn the size. `Screen` keeps the last frame and writes the difference.
@@ -113,5 +117,11 @@ Opening waits for git: one round to find the repository and one for the overview
 came in the first bench after a build. A second bench had a median of 25.9 ms and a largest value of
 115 ms.
 
-Left open for 31 seconds, hiroen and the git it started used 0.85% of one core, without what starting
-costs. That was one run.
+Left open for 60 seconds, three copies on dotfiles used 0.91%, 0.91% and 0.90% of one core each, git
+included and without what starting costs. A script that counted the starts of git added a shell to each,
+so the real share is a little lower. A copy on ketcher used 0.66% and refreshed once in that time after
+the first read.
+
+With only Apple's git 2.50.1 on `PATH`, which starts more slowly, opening took 51.8 ms and `→` 15.2 ms
+(medians of 20). Idle for 31 seconds cost 1.07% in one run. The wait of 100 times the last cost keeps the
+long-run share under 1%, but a short window can hold one refresh more than its share.

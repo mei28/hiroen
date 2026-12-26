@@ -99,7 +99,7 @@ reverse video and changed words are underlined. After a switch between light and
 ## Limits of version 1
 
 - A branch counts as merged when its tip is in the history of the base branch. A squash-merged branch
-  still shows the commits it is ahead.
+  still shows the commits it is ahead, and a new branch without a commit of its own shows as merged.
 - The base branch is the default branch of `origin`, or else `main`, or else `master`. git does not
   record which branch another one was started from.
 - Long lines are cut at the right edge, those of a commit message included.
