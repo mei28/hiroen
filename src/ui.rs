@@ -2,7 +2,7 @@
 
 use std::slice;
 
-use ratatui::{Frame, buffer::Buffer, layout::Rect};
+use ratatui::{buffer::Buffer, layout::Rect};
 
 use crate::{
     app::{Footer, View},
@@ -44,12 +44,9 @@ pub fn body(area: Rect) -> Rect {
     areas(area).body
 }
 
-pub fn draw(frame: &mut Frame, view: &View, theme: &Theme) {
-    let areas = areas(frame.area());
-    let mut canvas = Canvas {
-        buffer: frame.buffer_mut(),
-        theme,
-    };
+pub fn draw(buffer: &mut Buffer, view: &View, theme: &Theme) {
+    let areas = areas(buffer.area);
+    let mut canvas = Canvas { buffer, theme };
     canvas.header(areas.header, view);
     for rule in areas.rules {
         canvas.rule(rule);

@@ -118,7 +118,7 @@ impl Session {
         let now = self.now();
         let app = &self.app;
         self.terminal
-            .draw(|frame| ui::draw(frame, &app.view(now), &Self::theme()))
+            .draw(|frame| ui::draw(frame.buffer_mut(), &app.view(now), &Self::theme()))
             .unwrap();
     }
 

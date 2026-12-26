@@ -9,40 +9,46 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use ratatui::{Terminal, TerminalOptions, Viewport, layout::Rect, prelude::CrosstermBackend};
+use ratatui::{
+    backend::{Backend, CrosstermBackend},
+    buffer::Buffer,
+    layout::Rect,
+};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
 
 use crate::{app::View, theme::Theme, ui};
 
 /// The other screen, no cursor, and the mouse's buttons and wheel in SGR form. crossterm would
 /// ask for every movement of the mouse too, and each one would wake hiroen up.
-const ENTER: &str = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h";
+const ENTER: &str = "\x1b[?1049h\x1b[2J\x1b[?25l\x1b[?1000h\x1b[?1006h";
 const LEAVE: &str = "\x1b[?2026l\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l";
 
 /// The terminal shows what is between these two at once.
 const FRAME_START: &str = "\x1b[?2026h";
 const FRAME_END: &str = "\x1b[?2026l";
 
-type Backend = CrosstermBackend<BufWriter<File>>;
-
 /// The terminal while hiroen has it. Dropping it gives the terminal back.
+///
+/// It does the little it needs of `ratatui::Terminal`, which would get in the way twice. That
+/// one asks crossterm for the size, and crossterm starts `tput` when the terminal does not
+/// tell. When the terminal is gone it panics on being dropped, because it cannot report it.
 pub struct Screen {
     tty: File,
     before: Termios,
-    terminal: Terminal<Backend>,
-    area: Rect,
+    backend: CrosstermBackend<BufWriter<File>>,
+    /// The last frame, so that the next one writes only what differs.
+    shown: Buffer,
     is_left: bool,
 }
 
 impl Screen {
     pub fn enter(tty: File) -> io::Result<Self> {
         let before = tcgetattr(&tty)?;
-        let area = area(&tty)?;
         let mut screen = Self {
-            terminal: canvas(&tty, area)?,
+            backend: CrosstermBackend::new(BufWriter::new(tty.try_clone()?)),
+            shown: Buffer::empty(area(&tty)?),
             before: before.clone(),
             tty,
-            area,
             is_left: false,
         };
         let mut raw = before;
@@ -67,26 +73,30 @@ impl Screen {
     }
 
     pub fn area(&self) -> Rect {
-        self.area
+        self.shown.area
     }
 
     /// Takes over the present size of the terminal.
     pub fn fit(&mut self) -> io::Result<Rect> {
         let area = area(&self.tty)?;
-        if area != self.area {
-            self.area = area;
-            self.terminal = canvas(&self.tty, area)?;
+        if area != self.shown.area {
+            self.shown = Buffer::empty(area);
             self.write("\x1b[0m\x1b[2J")?;
         }
         Ok(area)
     }
 
     pub fn draw(&mut self, view: &View, theme: &Theme) -> io::Result<()> {
-        self.terminal
-            .backend_mut()
-            .write_all(FRAME_START.as_bytes())?;
-        self.terminal.draw(|frame| ui::draw(frame, view, theme))?;
-        self.write(FRAME_END)
+        let mut next = Buffer::empty(self.shown.area);
+        ui::draw(&mut next, view, theme);
+        let changes = self.shown.diff(&next);
+        if !changes.is_empty() {
+            self.backend.write_all(FRAME_START.as_bytes())?;
+            self.backend.draw(changes.into_iter())?;
+            self.write(FRAME_END)?;
+        }
+        self.shown = next;
+        Ok(())
     }
 
     /// Asks for the 16 colors, the foreground and the background. DA1 comes last: a terminal
@@ -114,9 +124,8 @@ impl Screen {
     }
 
     fn write(&mut self, text: &str) -> io::Result<()> {
-        let writer = self.terminal.backend_mut();
-        writer.write_all(text.as_bytes())?;
-        io::Write::flush(writer)
+        self.backend.write_all(text.as_bytes())?;
+        Write::flush(&mut self.backend)
     }
 }
 
@@ -138,14 +147,6 @@ fn restore(mut tty: &File, before: &Termios) -> io::Result<()> {
 fn area(tty: &File) -> io::Result<Rect> {
     let size = tcgetwinsize(tty)?;
     Ok(Rect::new(0, 0, size.ws_col, size.ws_row))
-}
-
-/// The viewport is fixed because ratatui would otherwise ask crossterm for the size, and
-/// crossterm starts `tput` when the terminal does not tell.
-fn canvas(tty: &File, area: Rect) -> io::Result<Terminal<Backend>> {
-    let backend = CrosstermBackend::new(BufWriter::new(tty.try_clone()?));
-    let viewport = Viewport::Fixed(area);
-    Terminal::with_options(backend, TerminalOptions { viewport })
 }
 
 /// The input side of the terminal, for a thread of its own.
