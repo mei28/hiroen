@@ -12,7 +12,7 @@ use ratatui::layout::Rect;
 
 use crate::{
     git::GitError,
-    model::{Answer, DiffRange, Patch, Query, RepoPath, SyntaxSpans, Timestamp},
+    model::{Answer, DiffRange, Patch, PatchLine, Query, RepoPath, SyntaxSpans, Timestamp},
     rows::{self, Item, Kind, Open, Row, RowId, Span},
     theme::Role,
 };
@@ -272,23 +272,24 @@ impl App {
     }
 
     pub fn view(&self, now: Now) -> View<'_> {
-        let is_early = |page: &Page| matches!(page.state, State::Loading { shows_at } if now.instant < shows_at);
         let (page, nested) = match self.nested.as_slice() {
             [] => (&self.overview, false),
-            [top] if is_early(top) => (&self.overview, false),
-            [.., below, top] if is_early(top) => (below, true),
+            [top] if top.is_early(now) => (&self.overview, false),
+            [.., below, top] if top.is_early(now) => (below, true),
             [.., top] => (top, true),
         };
-        let toast = self
-            .toast
-            .as_ref()
-            .filter(|toast| now.instant < toast.until);
+        let toast = self.toast.as_ref();
+        let toast = toast.filter(|toast| now.instant < toast.until);
         let message = toast.map(|toast| &toast.text).or(self.error.as_ref());
         View {
             repository: &self.repository,
             nested,
             header: &page.header,
-            rows: if is_early(page) { &[] } else { &page.list.rows },
+            rows: if page.is_early(now) {
+                &[]
+            } else {
+                &page.list.rows
+            },
             selected: page.list.index(),
             top: page.list.top,
             footer: message.map_or(Footer::Hints, Footer::Message),
@@ -373,11 +374,8 @@ impl App {
     }
 
     fn start_refresh(&mut self, announce: bool) -> Vec<Effect> {
-        let mut effects = vec![];
-        let mut waiting = vec![];
-        let load = self.next_load();
-        waiting.push(load);
-        effects.push(self.overview.ask(load));
+        let mut waiting = vec![self.next_load()];
+        let mut effects = vec![self.overview.ask(waiting[0])];
         let load = self.next_load();
         if let Some(top) = self.nested.last_mut()
             && top.load.is_none()
@@ -439,6 +437,11 @@ impl Page {
                 _ => None,
             },
         }
+    }
+
+    /// Too early to say that it is loading.
+    fn is_early(&self, now: Now) -> bool {
+        matches!(self.state, State::Loading { shows_at } if now.instant < shows_at)
     }
 
     /// Whether git may answer differently the next time.
@@ -536,15 +539,9 @@ impl Diff {
             .flat_map(|before| rows::patch_lines(&before.patch).zip(&before.syntax))
             .map(|(line, syntax)| (line.text.as_str(), syntax))
             .collect();
-        let syntax = rows::patch_lines(&patch)
-            .map(|line| {
-                known
-                    .get(line.text.as_str())
-                    .copied()
-                    .cloned()
-                    .unwrap_or_default()
-            })
-            .collect();
+        let colors = |line: &PatchLine| known.get(line.text.as_str()).copied().cloned();
+        let syntax = rows::patch_lines(&patch).map(|line| colors(line).unwrap_or_default());
+        let syntax = syntax.collect();
         Self {
             load,
             patch: Arc::new(patch),
