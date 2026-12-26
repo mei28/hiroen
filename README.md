@@ -1,0 +1,119 @@
+# hiroen
+
+hiroen (広縁) shows the state of one git repository in the terminal and changes nothing.
+
+A 広縁 is the space by the window of a Japanese inn room, where two chairs face the view. You sit
+down, look out and go back to what you were doing. (The same sound also means a wedding reception.
+This is the one with the chairs.)
+
+One screen lists, from top to bottom:
+
+- **Changes**: every file that differs from the last commit, new files included. A small dot marks
+  what is staged.
+- **Commits**: the newest 8 of the current branch. The row below them opens the whole history.
+- **Branches**: how far each is from the base branch, or that it is merged.
+- **Worktrees**: branch, number of changes, commits ahead of the base branch, age of the last commit.
+
+`→` opens the selected row in the same place: a diff, a commit, or what a branch adds. `←` returns to
+the row you came from.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| `↑` `↓`, `k` `j` | Move the selection. The view scrolls at its edge |
+| `→`, `l`, `Enter` | Open |
+| `←`, `h` | Back, to the row you came from |
+| `Tab`, `Shift-Tab` | Next, previous heading or hunk |
+| `PageUp`, `PageDown`, `Space` | One screen up or down |
+| `g`, `G` | First, last row |
+| `y` | Copy the path of a file or worktree, `path:line` in a diff, the full SHA of a commit, or the name of a branch |
+| `r` | Read again now |
+| `Esc` | Back, or close on the first screen |
+| `q`, `Ctrl-C` | Close |
+
+A click selects a row, a click on the selected row opens it, and the wheel moves the selection.
+
+`y` asks the terminal to set the clipboard (OSC 52) and starts no program. A terminal that does not
+support OSC 52, such as macOS Terminal, ignores the request, and hiroen cannot tell.
+
+## Installation
+
+hiroen runs on macOS and Linux and needs git 2.45.1 or newer on `PATH`. An older git would ignore the
+request not to fetch missing objects, so hiroen refuses to start with one.
+
+### Nix (flake)
+
+```nix
+# flake.nix
+{
+  inputs.hiroen.url = "github:mei28/hiroen";
+
+  outputs = { hiroen, ... }: {
+    # Add to your packages or environment
+    environment.systemPackages = [ hiroen.packages.${system}.default ];
+  };
+}
+```
+
+### Build from source
+
+```sh
+git clone https://github.com/mei28/hiroen.git
+cd hiroen
+cargo install --path .
+```
+
+## Usage
+
+```sh
+hiroen          # the repository of the current directory
+hiroen ~/src/x  # another one
+```
+
+Outside a repository, hiroen prints the reason and exits with status 1.
+
+## What it does not touch
+
+hiroen reads through the `git` program and starts nothing else itself. It tells git not to refresh the
+index, not to fetch the missing objects of a partial clone, and not to run a file system monitor, an
+external diff or a text conversion. A test opens every page, presses every key and then compares the
+repository, `.git` included, byte by byte.
+
+git still runs the clean filters of your configuration (`filter.<name>.clean`), because a diff against
+the work tree would be wrong without them.
+
+## Refresh
+
+hiroen reads when it opens and then every 5 seconds. It waits longer in a repository that is slow to
+read, 100 times the CPU time of the last refresh, to stay under 1% of one core. It does not watch
+the file system.
+
+## Colors
+
+Text uses the 16 colors of your terminal. The backgrounds of a diff and of the selected row are mixed
+from the terminal's own colors, which hiroen asks for when it starts. If the terminal does not answer,
+`COLORTERM` is not `truecolor` or `24bit`, or `NO_COLOR` is set, hiroen mixes none: the selected row is in
+reverse video and changed words are underlined. After a switch between light and dark, open hiroen again.
+
+## Limits of version 1
+
+- A branch counts as merged when its tip is in the history of the base branch. A squash-merged branch
+  still shows the commits it is ahead.
+- The base branch is the default branch of `origin`, or else `main`, or else `master`. git does not
+  record which branch another one was started from.
+- Long lines are cut at the right edge, those of a commit message included.
+- A repository that is only found through `GIT_DIR` does not open. hiroen drops the inherited `GIT_`
+  variables that could redirect git or make it write a trace.
+- In a partial clone, a commit whose files were never fetched shows git's error.
+- Worktrees are listed but do not open. Switching to one, several repositories on one screen, the
+  history as a graph, and a configuration file are planned for version 2.
+
+## Credits
+
+The look of the diffs and the way pages open and close follow
+[DiffDeck](https://github.com/sab1tm/diffdeck). hiroen shares no code with it.
+
+## License
+
+MIT
