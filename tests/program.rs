@@ -3,6 +3,7 @@
 mod pty;
 
 use std::{
+    cmp::Ordering,
     collections::BTreeMap,
     ffi::{OsStr, OsString},
     fs,
@@ -192,6 +193,9 @@ fn isolation() -> Vec<(&'static str, OsString)> {
         ("GIT_AUTHOR_EMAIL", "mei@example.com"),
         ("GIT_COMMITTER_NAME", "mei"),
         ("GIT_COMMITTER_EMAIL", "mei@example.com"),
+        // Long ago, so that no age changes while a test runs.
+        ("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z"),
+        ("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z"),
     ]
     .map(|(name, value)| (name, value.into()))
     .into()
@@ -232,8 +236,9 @@ fn read_tree(directory: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
     }
 }
 
-/// Every key hiroen knows except the ones that open, go back or leave.
-const KEYS_THAT_STAY: [&str; 14] = [
+/// Every key hiroen knows except the ones that open, go back or leave. The last ones select the
+/// first row and copy it.
+const KEYS_THAT_STAY: [&str; 13] = [
     key::DOWN,
     key::DOWN,
     key::UP,
@@ -247,32 +252,38 @@ const KEYS_THAT_STAY: [&str; 14] = [
     "G",
     "g",
     "y",
-    "r",
 ];
 
+/// Returns when hiroen has handled every key. Each message replaces the other one, so neither can
+/// be left over from an earlier page.
 fn press_all(terminal: &mut Terminal) {
     for key in KEYS_THAT_STAY {
         terminal.press(key);
-        terminal.settle(Duration::from_millis(15));
     }
+    terminal.wait_for("コピー");
+    terminal.press("r");
     terminal.wait_for("読み直しました");
-    // Back to where the page opened.
-    terminal.press("g");
-    terminal.settle(Duration::from_millis(15));
 }
 
-/// Moves to the row that contains `text`.
+/// Moves to the first row that contains `text`. The whole page has to be on the screen.
 fn select(terminal: &mut Terminal, text: &str) {
-    terminal.press("g");
-    terminal.settle(Duration::from_millis(30));
-    for _ in 0..200 {
-        if terminal.selected().contains(text) {
-            return;
-        }
-        terminal.press(key::DOWN);
-        terminal.settle(Duration::from_millis(10));
+    loop {
+        let page = terminal.text();
+        let line_of = |text| page.lines().position(|line| line.contains(text));
+        let target = line_of(text).unwrap_or_else(|| panic!("no row with {text}:\n{page}"));
+        let selected = line_of("▎").unwrap_or_else(|| panic!("nothing is selected:\n{page}"));
+        let key = match target.cmp(&selected) {
+            Ordering::Less => key::UP,
+            Ordering::Equal => return,
+            Ordering::Greater => key::DOWN,
+        };
+        let before = terminal.selected();
+        terminal.press(key);
+        terminal.wait_until("another selected row", |page| {
+            let selected = page.lines().find(|line| line.contains('▎'));
+            selected.is_some_and(|line| line.trim() != before)
+        });
     }
-    panic!("no row with {text}:\n{}", terminal.text());
 }
 
 #[test]
