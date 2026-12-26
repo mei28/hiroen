@@ -2,7 +2,11 @@
 
 mod support;
 
-use std::{fs, os::unix::fs::symlink, path::Path};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::{Path, PathBuf},
+};
 
 use hiroen::{
     git::{GitError, Repository},
@@ -12,7 +16,11 @@ use hiroen::{
         RefLabel, RepoPath, Sha, Standing, Worktree, WorktreeState,
     },
 };
-use support::{FIRST_COMMIT, Fixture, HOUR, in_environment, write_script};
+use support::{
+    FIRST_COMMIT, Fixture, HOUR,
+    hostile::{Hostile, ask_everything, snapshot},
+    in_environment, write_script,
+};
 
 fn overview(repository: &Repository) -> Overview {
     match repository.answer(&Query::Overview).unwrap() {
@@ -1105,4 +1113,171 @@ fn passes_a_path_that_is_not_utf8_to_git_unchanged() {
         written(&diff(&repository, &files[0], DiffRange::Commit(commit))),
         ["+1"]
     );
+}
+
+#[test]
+fn changes_nothing_starts_nothing_and_connects_to_nobody() {
+    let hostile = Hostile::new();
+    let expected = ask_everything(&hostile.fixture.open());
+    hostile.configure();
+    hostile.make_the_index_stale();
+    let outside = hostile.fixture.outside();
+    let before = snapshot(&outside);
+
+    let answers = ask_everything(&hostile.fixture.open());
+
+    let after = snapshot(&outside);
+    let changed: Vec<_> = before
+        .iter()
+        .filter(|(path, entry)| after.get(*path) != Some(entry))
+        .map(|(path, _)| path)
+        .chain(after.keys().filter(|path| !before.contains_key(*path)))
+        .collect();
+    assert_eq!(changed, Vec::<&PathBuf>::new());
+    assert_eq!(hostile.started(), [""; 0]);
+    assert!(!hostile.was_contacted());
+
+    // The settings do not change an answer either. The only failure is the one that would
+    // take a connection to avoid.
+    for (answer, expected) in answers.iter().zip(&expected) {
+        assert_eq!(answer, expected);
+    }
+    assert_eq!(answers.len(), expected.len());
+    let failures: Vec<_> = answers
+        .iter()
+        .filter_map(|(query, answer)| Some((query, answer.as_ref().err()?.to_string())))
+        .collect();
+    let [(older, reason), (newer, _)] = failures.as_slice() else {
+        panic!("{failures:?}");
+    };
+    assert_eq!(**newer, Query::Commit(hostile.incomplete.clone()));
+    assert_eq!(**older, Query::Commit(hostile.fixture.sha("main~5")));
+    assert!(reason.contains("lazy fetching disabled"), "{reason}");
+}
+
+/// Without this, the test above could pass because nothing in the repository is a danger.
+#[test]
+fn plain_git_falls_for_every_trap_in_the_hostile_repository() {
+    let hostile = Hostile::new();
+    let fixture = &hostile.fixture;
+    hostile.configure();
+    let index = || fs::read(fixture.root().join(".git/index")).unwrap();
+    let writes_the_index = |arguments: &[&str]| {
+        hostile.make_the_index_stale();
+        let before = index();
+        fixture.git(arguments);
+        index() != before
+    };
+    let starts = |arguments: &[&str]| {
+        hostile.started();
+        fixture.git(arguments);
+        hostile.started()
+    };
+
+    const NO_MONITOR: [&str; 2] = ["-c", "core.fsmonitor=false"];
+    const KEEP_CACHE: [&str; 2] = ["-c", "core.untrackedCache=keep"];
+    let quiet = [NO_MONITOR, KEEP_CACHE].concat();
+    assert!(writes_the_index(&[&quiet[..], &["status"]].concat()));
+    assert!(writes_the_index(
+        &[&quiet[..], &["diff", "HEAD", "--raw"]].concat()
+    ));
+
+    let has_untracked_cache = || index().windows(4).any(|name| name == b"UNTR");
+    assert!(!has_untracked_cache());
+    fixture.git(&[&NO_MONITOR[..], &["status"]].concat());
+    assert!(has_untracked_cache());
+
+    hostile.make_the_index_stale();
+    assert_eq!(
+        starts(&["status"]),
+        ["fsmonitor", "fsmonitor-of-submodule", "hook"]
+    );
+    assert_eq!(
+        starts(&["diff", "main~2", "main~1"]),
+        ["driver", "external"]
+    );
+    assert_eq!(
+        starts(&["diff", "--no-ext-diff", "main~2", "main~1"]),
+        ["textconv"]
+    );
+    assert_eq!(starts(&["log"]), ["gpg"]);
+
+    assert!(!hostile.was_contacted());
+    let contacted = std::thread::scope(|scope| {
+        let show = scope.spawn(|| {
+            let commit = hostile.incomplete.as_str();
+            fixture.git_in(&fixture.root(), &["show", commit])
+        });
+        let mut contacted = false;
+        // git waits for an answer until the connection is closed, which `was_contacted` does.
+        while !show.is_finished() {
+            contacted |= hostile.was_contacted();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        contacted
+    });
+    assert!(contacted);
+}
+
+#[test]
+fn is_not_led_astray_by_the_environment_or_the_configuration_of_the_user() {
+    let directory = tempfile::tempdir().unwrap();
+    let at = |name: &str| directory.path().join(name);
+    let mark = |name: &str| at(name).into_os_string();
+    let external = at("external.sh");
+    write_script(&external, &format!(": > '{}'", at("external").display()));
+    // Only the configuration of the user or the system can ask for such a trace.
+    let configuration = at("configuration");
+    let trace = |kind: &str| format!("\t{kind}Target = {}\n", at(kind).display());
+    let targets: String = ["normal", "perf", "event"].map(trace).concat();
+    fs::write(&configuration, format!("[trace2]\n{targets}")).unwrap();
+    let variables = [
+        ("GIT_CONFIG_GLOBAL", configuration.into_os_string()),
+        ("GIT_TRACE", mark("trace")),
+        ("GIT_EXTERNAL_DIFF", external.into_os_string()),
+        ("GIT_DIFF_OPTS", "-u0".into()),
+        ("GIT_OPTIONAL_LOCKS", "1".into()),
+    ];
+    let elsewhere = [
+        ("GIT_DIR", mark("nowhere")),
+        ("GIT_WORK_TREE", mark("nowhere")),
+        ("GIT_INDEX_FILE", mark("nowhere")),
+        ("GIT_GLOB_PATHSPECS", "1".into()),
+    ];
+    let all: Vec<_> = variables
+        .iter()
+        .chain(&elsewhere)
+        .map(|(name, value)| (*name, value.as_os_str()))
+        .collect();
+
+    if in_environment(
+        "is_not_led_astray_by_the_environment_or_the_configuration_of_the_user",
+        &all,
+    ) {
+        let fixture = Fixture::new();
+        fixture.write("f", "1\n2\n3\n");
+        fixture.commit("始まり");
+        fixture.write("f", "1\nzwei\n3\n");
+        let repository = fixture.open();
+        let changes = overview(&repository).changes;
+        assert_eq!(changes, [change(ChangeKind::Modified, "f", lines(1, 1))]);
+        let patch = diff(&repository, &changes[0], DiffRange::Uncommitted);
+        assert_eq!(written(&patch), [" 1", "-2", "+zwei", " 3"]);
+        return;
+    }
+
+    let marks = ["trace", "normal", "perf", "event", "external"].map(at);
+    assert_eq!(marks.each_ref().map(|mark| mark.exists()), [false; 5]);
+    let fixture = Fixture::new();
+    fixture.write("f", "1\n");
+    fixture.commit("始まり");
+    fixture.write("f", "2\n");
+    let plain = std::process::Command::new("git")
+        .args(["diff"])
+        .current_dir(fixture.root())
+        .envs(variables)
+        .output()
+        .unwrap();
+    assert!(plain.status.success());
+    assert_eq!(marks.map(|mark| mark.exists()), [true; 5]);
 }

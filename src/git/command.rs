@@ -97,7 +97,7 @@ impl Since<'_> {
 /// Before the name of the command. Each setting closes a way in which the configuration of the
 /// user or of the repository would make a reading command write, start a program or answer in
 /// another form.
-const GLOBAL_OPTIONS: [&str; 18] = [
+const GLOBAL_OPTIONS: [&str; 20] = [
     "--no-pager",
     "--literal-pathspecs",
     // A hook, or a daemon that git would start.
@@ -118,6 +118,9 @@ const GLOBAL_OPTIONS: [&str; 18] = [
     "i18n.logOutputEncoding=UTF-8",
     "-c",
     "core.quotePath=false",
+    // `true` takes the marker away from an empty context line.
+    "-c",
+    "diff.suppressBlankEmpty=false",
     "-c",
     "status.renames=true",
 ];
