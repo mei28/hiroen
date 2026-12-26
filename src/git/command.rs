@@ -137,11 +137,10 @@ const KEPT_VARIABLES: [&str; 4] = [
 
 /// For every command that compares files. Without them the configuration could start a program
 /// (`diff.external`, a textconv driver), or change what the parser reads.
-const DIFF_OPTIONS: [&str; 9] = [
+const DIFF_OPTIONS: [&str; 8] = [
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
-    "--no-relative",
     "--src-prefix=a/",
     "--dst-prefix=b/",
     "--submodule=short",
@@ -194,7 +193,6 @@ impl Read<'_> {
                 "--porcelain=v2",
                 "-z",
                 "--branch",
-                "--ahead-behind",
                 "--untracked-files=all",
             ]),
             Read::WorkTreeFiles { since } => {
