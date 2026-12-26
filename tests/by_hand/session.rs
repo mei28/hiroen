@@ -10,7 +10,7 @@ use hiroen::{
 };
 use ratatui::{Terminal, backend::TestBackend, layout::Rect, style::Style};
 
-use crate::support::{NOW, World};
+use crate::by_hand::{NOW, World};
 
 /// App with a screen. Loads are answered at once, unless `hold` is set.
 pub struct Session {

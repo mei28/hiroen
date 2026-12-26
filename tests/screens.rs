@@ -1,11 +1,12 @@
 //! Every page as the user sees it, driven through App alone.
 
-#[path = "support/session.rs"]
+mod by_hand;
+#[path = "by_hand/session.rs"]
 mod session;
-mod support;
 
 use std::time::Duration;
 
+use by_hand::*;
 use hiroen::{
     app::{
         Action::{self, *},
@@ -20,7 +21,6 @@ use hiroen::{
 };
 use ratatui::style::Color;
 use session::Session;
-use support::*;
 
 /// The expected screen. "‖" stands for the space that pushes the rest of its line to the right
 /// margin, and "───" for a rule.

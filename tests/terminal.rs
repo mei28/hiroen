@@ -1,6 +1,6 @@
 //! The event loop on a real pseudo terminal, with git's answers made by hand.
 
-mod support;
+mod by_hand;
 
 use std::{
     fs::File,
@@ -14,13 +14,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use by_hand::World;
 use hiroen::{
     model::Query,
     run::{Setup, run},
     terminal::Screen,
 };
 use portable_pty::{MasterPty, PtySize, native_pty_system};
-use support::World;
 
 const COLORS: &[u8] = b"\x1b]4;1;rgb:e8e8/5353/4f4f\x1b\\\x1b]4;2;rgb:8d8d/baba/7474\x1b\\\
     \x1b]4;3;rgb:d9d9/a9a9/3c3c\x1b\\\x1b]10;rgb:f2f2/e6e6/c8c8\x1b\\\
