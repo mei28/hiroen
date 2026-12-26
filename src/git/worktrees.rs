@@ -68,7 +68,7 @@ fn contents(top_level: &Path, worktree: &ListedWorktree) -> Contents {
         Err(error) => return Contents::Failed(error.to_string()),
     }
     match ask(&worktree.path, Read::Status, parse::status) {
-        Ok(status) => Contents::Changed(status.tracked.len() + status.untracked.len()),
+        Ok(status) => Contents::Changed(status.changes),
         Err(error) => Contents::Failed(error.to_string()),
     }
 }

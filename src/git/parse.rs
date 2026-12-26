@@ -108,6 +108,9 @@ pub(super) struct Status {
     /// The branch has no commit yet.
     pub(super) unborn: bool,
     pub(super) upstream: Option<Divergence>,
+    /// The number of entries. A rename is one.
+    pub(super) changes: usize,
+    /// By path. A rename is here under both names.
     pub(super) tracked: HashMap<RepoPath, Tracked>,
     pub(super) untracked: Vec<RepoPath>,
 }
@@ -129,6 +132,7 @@ pub(super) fn status(output: &[u8]) -> Result<Status, Malformed> {
         branch: None,
         unborn: false,
         upstream: None,
+        changes: 0,
         tracked: HashMap::new(),
         untracked: Vec::new(),
     };
@@ -136,16 +140,21 @@ pub(super) fn status(output: &[u8]) -> Result<Status, Malformed> {
     while !fields.is_empty() {
         let line = fields.next()?;
         let (kind, rest) = line.split_at_checked(2).ok_or_else(|| malformed(line))?;
+        if kind == b"# " {
+            status_header(&mut status, rest)?;
+            continue;
+        }
+        status.changes += 1;
         match kind {
-            b"# " => status_header(&mut status, rest)?,
             b"1 " => {
                 let [states, _, _, _, _, _, _, name] = columns(rest)?;
                 status.tracked.insert(path(name), changed(states)?);
             }
             b"2 " => {
                 let [states, _, _, _, _, _, _, _, name] = columns(rest)?;
-                fields.next()?;
                 status.tracked.insert(path(name), changed(states)?);
+                // git diff can see a deletion and a new file where git status sees a rename.
+                status.tracked.insert(fields.path()?, changed(states)?);
             }
             b"u " => {
                 let [_, _, _, _, _, _, _, _, _, name] = columns(rest)?;

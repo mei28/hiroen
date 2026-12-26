@@ -230,6 +230,25 @@ fn does_not_list_a_file_whose_content_is_that_of_the_last_commit() {
     assert_eq!(overview(&fixture.open()).changes, []);
 }
 
+#[test]
+fn marks_both_names_as_staged_when_a_renamed_file_no_longer_looks_like_itself() {
+    let fixture = Fixture::new();
+    fixture.write("old", "1\n2\n3\n");
+    fixture.commit("始まり");
+    fixture.git(&["mv", "old", "new"]);
+    fixture.write("new", "something else\n");
+
+    let overview = overview(&fixture.open());
+
+    assert_eq!(
+        overview.changes,
+        [
+            staged(change(ChangeKind::Added, "new", lines(1, 0))),
+            staged(change(ChangeKind::Deleted, "old", lines(0, 3))),
+        ]
+    );
+}
+
 /// Changes the times of a file and nothing else, so that git has to look at its content.
 fn touch(path: &Path) {
     let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
