@@ -4,7 +4,7 @@ use std::{
     ffi::{OsStr, OsString},
     io::{self, Read as _},
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
 };
 
@@ -24,6 +24,8 @@ pub(super) enum Read<'a> {
     },
     /// HEAD, when it has a commit, and every branch and tag.
     Refs,
+    /// HEAD alone, when it has a commit.
+    Head,
     Worktrees,
     /// Where git keeps this work tree's own files, and where the whole repository's.
     GitDirectories,
@@ -46,6 +48,27 @@ pub(super) enum Read<'a> {
     Divergence {
         base: &'a Sha,
         tip: &'a Sha,
+    },
+    /// One commit with its message and its files, against its first parent or nothing.
+    Commit(&'a Sha),
+    CommitPatch {
+        commit: &'a Sha,
+        paths: &'a [&'a RepoPath],
+    },
+    /// The commits both descend from.
+    MergeBases(&'a Sha, &'a Sha),
+    FilesBetween {
+        old: &'a Sha,
+        new: &'a Sha,
+    },
+    PatchBetween {
+        old: &'a Sha,
+        new: &'a Sha,
+        paths: &'a [&'a RepoPath],
+    },
+    WorkTreePatch {
+        since: Since<'a>,
+        paths: &'a [&'a RepoPath],
     },
     /// The name of the tree without a file. It depends on the hash the repository uses.
     EmptyTree,
@@ -124,10 +147,17 @@ const DIFF_OPTIONS: [&str; 9] = [
     "-O/dev/null",
 ];
 
-const LIST_FILES: [&str; 4] = ["--raw", "--numstat", "--no-abbrev", "-z"];
+const PATCH_OPTIONS: [&str; 3] = ["--patch", "--unified=3", "--inter-hunk-context=0"];
+
+/// `git show` compares a merge with all parents at once, and a root commit with nothing only
+/// when the configuration says so.
+const COMMIT_OPTIONS: [&str; 2] = ["--diff-merges=first-parent", "--root"];
+
+const LIST_FILES: [&str; 3] = ["--raw", "--numstat", "-z"];
 
 /// One [`crate::model::Commit`] without its refs. `-z` ends each with a NUL of its own.
 const COMMIT_FORMAT: &str = "--format=tformat:%H%x00%h%x00%P%x00%an%x00%ct%x00%s";
+const COMMIT_WITH_BODY_FORMAT: &str = "--format=tformat:%H%x00%h%x00%P%x00%an%x00%ct%x00%s%x00%b";
 
 const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00\
      %(committerdate:unix)%00%(contents:subject)%00";
@@ -164,13 +194,12 @@ impl Read<'_> {
                 "--ahead-behind",
                 "--untracked-files=all",
             ]),
-            Read::WorkTreeFiles { since } => [
-                words(["diff"]),
-                words(DIFF_OPTIONS),
-                words(LIST_FILES),
-                words(["--end-of-options", since.revision(), "--"]),
-            ]
-            .concat(),
+            Read::WorkTreeFiles { since } => {
+                // Full names, to compare with those of `ContentNames`.
+                let [raw, numstat, z] = LIST_FILES;
+                let output = [raw, numstat, z, "--no-abbrev"];
+                diff(output, &[since.revision()], &[])
+            }
             Read::Refs => words([
                 "for-each-ref",
                 "--include-root-refs",
@@ -180,6 +209,7 @@ impl Read<'_> {
                 "refs/remotes",
                 "refs/tags",
             ]),
+            Read::Head => words(["for-each-ref", "--include-root-refs", REF_FORMAT, "HEAD"]),
             Read::Worktrees => words(["worktree", "list", "--porcelain", "-z"]),
             Read::GitDirectories => words([
                 "rev-parse",
@@ -230,10 +260,55 @@ impl Read<'_> {
                 &format!("{}...{}", tip.as_str(), base.as_str()),
                 "--",
             ]),
+            Read::Commit(commit) => [
+                words(["show", COMMIT_WITH_BODY_FORMAT]),
+                words(COMMIT_OPTIONS),
+                words(DIFF_OPTIONS),
+                words(LIST_FILES),
+                words(["--end-of-options", commit.as_str(), "--"]),
+            ]
+            .concat(),
+            Read::CommitPatch { commit, paths } => [
+                words(["show", "--format="]),
+                words(COMMIT_OPTIONS),
+                words(DIFF_OPTIONS),
+                words(PATCH_OPTIONS),
+                words(["--end-of-options", commit.as_str(), "--"]),
+                names(paths),
+            ]
+            .concat(),
+            // `git merge-base` fails when there is none. This prints nothing for it.
+            Read::MergeBases(one, other) => words([
+                "rev-parse",
+                &format!("{}...{}", one.as_str(), other.as_str()),
+            ]),
+            Read::FilesBetween { old, new } => diff(LIST_FILES, &[old.as_str(), new.as_str()], &[]),
+            Read::PatchBetween { old, new, paths } => {
+                diff(PATCH_OPTIONS, &[old.as_str(), new.as_str()], paths)
+            }
+            Read::WorkTreePatch { since, paths } => diff(PATCH_OPTIONS, &[since.revision()], paths),
             Read::EmptyTree => words(["hash-object", "-t", "tree", "--stdin"]),
             Read::ContentNames { paths } => [words(["hash-object", "--"]), names(paths)].concat(),
         }
     }
+}
+
+fn diff<const N: usize>(
+    output: [&str; N],
+    revisions: &[&str],
+    paths: &[&RepoPath],
+) -> Vec<OsString> {
+    let revisions = revisions.iter().map(OsString::from).collect();
+    [
+        words(["diff"]),
+        words(DIFF_OPTIONS),
+        words(output),
+        words(["--end-of-options"]),
+        revisions,
+        words(["--"]),
+        names(paths),
+    ]
+    .concat()
 }
 
 fn words<const N: usize>(words: [&str; N]) -> Vec<OsString> {
@@ -246,48 +321,45 @@ fn names(paths: &[&RepoPath]) -> Vec<OsString> {
 
 /// Runs git in `directory` until it has answered.
 pub(super) fn run(directory: &Path, read: Read) -> Result<Vec<u8>, GitError> {
-    let arguments = read.arguments();
+    run_at_most(directory, read, u64::MAX).map(|answer| answer.bytes)
+}
+
+pub(super) struct Answer {
+    pub(super) bytes: Vec<u8>,
+    /// git had more to say.
+    pub(super) cut: bool,
+}
+
+/// Runs git in `directory` until it has answered, or stops it after `limit` bytes.
+pub(super) fn run_at_most(directory: &Path, read: Read, limit: u64) -> Result<Answer, GitError> {
     let failed = |message: String| GitError::Failed {
         command: read.name(),
         message,
     };
     let io_failed = |error: io::Error| failed(error.to_string());
 
-    let inherited = std::env::vars_os()
-        .map(|(name, _)| name)
-        .filter(|name| is_dropped(name));
-    let mut git = Command::new("git");
-    for name in inherited {
-        git.env_remove(name);
-    }
-    let mut child = git
-        .envs(VARIABLES)
-        .arg("-C")
-        .arg(directory)
-        .args(GLOBAL_OPTIONS)
-        .args(&arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| GitError::Start(error.to_string()))?;
+    let mut child = start(directory, read)?;
     let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
         unreachable!("both are piped");
     };
-
-    let mut answer = Vec::new();
-    let mut complaint = Vec::new();
     // git blocks when one of the two pipes is full, so both are read at the same time.
-    let (answered, complained) = thread::scope(|scope| {
-        let complained = scope.spawn(|| stderr.read_to_end(&mut complaint));
-        let answered = stdout.read_to_end(&mut answer);
-        (answered, super::joined(complained))
-    });
+    let (answer, complaint) = thread::scope(|scope| {
+        let complaint = scope.spawn(move || {
+            let mut complaint = Vec::new();
+            stderr.read_to_end(&mut complaint).map(|_| complaint)
+        });
+        let answer = read_at_most(&mut stdout, limit);
+        // Also after a failure to read, or else the wait below could last forever.
+        if !matches!(answer, Ok(Answer { cut: false, .. })) {
+            child.kill().map_err(io_failed)?;
+        }
+        Ok((answer, super::joined(complaint)))
+    })?;
     let status = child.wait().map_err(io_failed)?;
-    answered.map_err(io_failed)?;
-    complained.map_err(io_failed)?;
+    let answer = answer.map_err(io_failed)?;
+    let complaint = complaint.map_err(io_failed)?;
 
-    if status.success() {
+    if answer.cut || status.success() {
         return Ok(answer);
     }
     let complaint = String::from_utf8_lossy(&complaint).trim().to_owned();
@@ -296,6 +368,34 @@ pub(super) fn run(directory: &Path, read: Read) -> Result<Vec<u8>, GitError> {
     } else {
         complaint
     }))
+}
+
+fn read_at_most(source: &mut impl io::Read, limit: u64) -> io::Result<Answer> {
+    let mut bytes = Vec::new();
+    source.by_ref().take(limit).read_to_end(&mut bytes)?;
+    let mut next = [0];
+    let cut = bytes.len() as u64 == limit && source.read(&mut next)? > 0;
+    Ok(Answer { bytes, cut })
+}
+
+/// The only place in hiroen that starts a program.
+fn start(directory: &Path, read: Read) -> Result<Child, GitError> {
+    let mut git = Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if is_dropped(&name) {
+            git.env_remove(name);
+        }
+    }
+    git.envs(VARIABLES)
+        .arg("-C")
+        .arg(directory)
+        .args(GLOBAL_OPTIONS)
+        .args(read.arguments())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| GitError::Start(error.to_string()))
 }
 
 fn is_dropped(variable: &OsStr) -> bool {

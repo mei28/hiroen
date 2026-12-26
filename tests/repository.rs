@@ -7,8 +7,9 @@ use std::{fs, os::unix::fs::symlink, path::Path};
 use hiroen::{
     git::{GitError, Repository},
     model::{
-        Answer, Branch, ChangeKind, ChangedFile, Churn, Commit, Divergence, Head, Overview, Query,
-        RECENT_COMMITS, RefLabel, RepoPath, Sha, Standing, Worktree, WorktreeState,
+        Answer, Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail,
+        DiffRange, DiffTarget, Divergence, Head, LineKind, Overview, Patch, Query, RECENT_COMMITS,
+        RefLabel, RepoPath, Sha, Standing, Worktree, WorktreeState,
     },
 };
 use support::{FIRST_COMMIT, Fixture, HOUR, in_environment, write_script};
@@ -18,6 +19,63 @@ fn overview(repository: &Repository) -> Overview {
         Answer::Overview(overview) => overview,
         other => panic!("{other:?}"),
     }
+}
+
+fn history(repository: &Repository) -> Vec<Commit> {
+    match repository.answer(&Query::History).unwrap() {
+        Answer::History(commits) => commits,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn commit_detail(repository: &Repository, sha: &Sha) -> CommitDetail {
+    match repository.answer(&Query::Commit(sha.clone())).unwrap() {
+        Answer::Commit(detail) => detail,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn branch_detail(repository: &Repository, name: &str) -> BranchDetail {
+    match repository.answer(&Query::Branch(name.to_owned())).unwrap() {
+        Answer::Branch(detail) => detail,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn diff(repository: &Repository, file: &ChangedFile, range: DiffRange) -> Patch {
+    let target = DiffTarget {
+        path: file.path.clone(),
+        old_path: file.old_path.clone(),
+        range,
+    };
+    match repository.answer(&Query::Diff(target)).unwrap() {
+        Answer::Diff(patch) => patch,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The lines of a patch as git writes them.
+fn written(patch: &Patch) -> Vec<String> {
+    patch
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .map(|line| {
+            let marker = match line.kind {
+                LineKind::Context => ' ',
+                LineKind::Added => '+',
+                LineKind::Removed => '-',
+            };
+            format!("{marker}{}", line.text)
+        })
+        .collect()
+}
+
+fn subjects(commits: &[Commit]) -> Vec<&str> {
+    commits
+        .iter()
+        .map(|commit| commit.subject.as_str())
+        .collect()
 }
 
 fn lines(added: u32, removed: u32) -> Churn {
@@ -682,4 +740,369 @@ fn follows_a_detached_worktree_although_no_ref_moves_with_it() {
     );
 
     assert_eq!(state(), ready(1, 1));
+}
+
+#[test]
+fn lists_the_whole_history_of_head() {
+    let fixture = Fixture::new();
+    let repository = fixture.open();
+    assert_eq!(history(&repository), []);
+
+    for number in 0..RECENT_COMMITS + 2 {
+        fixture.commit(&number.to_string());
+    }
+    fixture.git(&["tag", "first", "HEAD~9"]);
+    fixture.git(&["switch", "--quiet", "--create", "elsewhere"]);
+    fixture.commit("elsewhere");
+    fixture.git(&["switch", "--quiet", "main"]);
+
+    let commits = history(&repository);
+    assert_eq!(
+        subjects(&commits),
+        ["9", "8", "7", "6", "5", "4", "3", "2", "1", "0"]
+    );
+    assert_eq!(commits[9].refs, [RefLabel::Tag("first".to_owned())]);
+    assert_eq!(commits[0].parents, [commits[1].sha.clone()]);
+}
+
+#[test]
+fn compares_a_root_commit_with_nothing_and_a_merge_with_its_first_parent() {
+    let fixture = Fixture::new();
+    // Hides the files of a root commit from `git show`.
+    fixture.git(&["config", "log.showRoot", "false"]);
+    fixture.write("文書/一.md", "1\n2\n3\n");
+    let root = fixture.commit("始まり\n\n本文の一行目\n\n  二つ目の段落\n");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    fixture.git(&["mv", "文書/一.md", "文書/二.md"]);
+    fixture.write("side", "side\n");
+    let side = fixture.commit("side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    fixture.write("main", "main\n");
+    fixture.commit("main");
+    fixture.git(&["merge", "--quiet", "side", "--message", "merge"]);
+    let merge = fixture.sha("HEAD");
+    let empty = fixture.commit("nothing");
+    let repository = fixture.open();
+    let commits = history(&repository);
+    let commit = |sha: &Sha| {
+        let found = commits.iter().find(|commit| commit.sha == *sha);
+        found.unwrap().clone()
+    };
+    let moved = ChangedFile {
+        old_path: Some(RepoPath::new("文書/一.md")),
+        ..change(ChangeKind::Renamed, "文書/二.md", lines(0, 0))
+    };
+    let added = change(ChangeKind::Added, "side", lines(1, 0));
+
+    assert_eq!(
+        commit_detail(&repository, &root),
+        CommitDetail {
+            commit: commit(&root),
+            body: "本文の一行目\n\n  二つ目の段落".to_owned(),
+            files: vec![change(ChangeKind::Added, "文書/一.md", lines(3, 0))],
+        }
+    );
+    for sha in [&side, &merge] {
+        assert_eq!(
+            commit_detail(&repository, sha),
+            CommitDetail {
+                commit: commit(sha),
+                body: String::new(),
+                files: vec![added.clone(), moved.clone()],
+            }
+        );
+    }
+    assert_eq!(commit_detail(&repository, &empty).files, []);
+
+    let first_file = change(ChangeKind::Added, "文書/一.md", lines(3, 0));
+    let patch = |file, sha: &Sha| diff(&repository, file, DiffRange::Commit(sha.clone()));
+    assert_eq!(written(&patch(&first_file, &root)), ["+1", "+2", "+3"]);
+    assert_eq!(written(&patch(&added, &merge)), ["+side"]);
+    assert_eq!(
+        patch(&moved, &merge).notes,
+        [
+            "similarity index 100%",
+            "rename from 文書/一.md",
+            "rename to 文書/二.md"
+        ]
+    );
+}
+
+#[test]
+fn shows_messages_in_any_encoding() {
+    let fixture = Fixture::new();
+    let message = fixture.outside().join("message");
+    let message_file = format!("--file={}", message.display());
+    fs::write(&message, b"caf\xe9\n\nna\xefve\n").unwrap();
+    fixture.git(&[
+        "-c",
+        "i18n.commitEncoding=ISO-8859-1",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        &message_file,
+    ]);
+    // `git commit` would repair the message.
+    let mut object = fixture.git(&["cat-file", "commit", "HEAD"]).into_bytes();
+    let headers = String::from_utf8_lossy(&object).find("encoding").unwrap();
+    object.truncate(headers);
+    object.extend(b"\ncaf\xe9\n\nna\xefve\n");
+    fs::write(&message, object).unwrap();
+    let path = message.to_str().unwrap();
+    let broken = fixture.git(&["hash-object", "-t", "commit", "-w", path]);
+    fixture.git(&["config", "i18n.logOutputEncoding", "ISO-8859-1"]);
+    let repository = fixture.open();
+
+    let declared = commit_detail(&repository, &fixture.sha("HEAD"));
+    let undeclared = commit_detail(&repository, &Sha::new(broken.trim_end()));
+
+    assert_eq!(declared.commit.subject, "café");
+    assert_eq!(declared.body, "naïve");
+    assert_eq!(undeclared.commit.subject, "caf\u{fffd}");
+    assert_eq!(undeclared.body, "na\u{fffd}ve");
+}
+
+#[test]
+fn shows_what_a_diverged_branch_has_that_the_base_does_not() {
+    let fixture = Fixture::new();
+    fixture.write("shared", "1\n");
+    fixture.commit("始まり");
+    let fork = fixture.commit("fork");
+    fixture.git(&["branch", "merged"]);
+    fixture.git(&["switch", "--quiet", "--create", "機能"]);
+    fixture.write("feature", "1\n");
+    fixture.commit("一");
+    fixture.write("shared", "1\n2\n");
+    fixture.commit("二");
+    fixture.git(&["switch", "--quiet", "main"]);
+    fixture.write("only-in-main", "");
+    let main = fixture.commit("main");
+    let repository = fixture.open();
+    let branch = |name: &str| {
+        let branches = overview(&repository).branches;
+        branches.into_iter().find(|b| b.name == name).unwrap()
+    };
+
+    let feature = branch_detail(&repository, "機能");
+    assert_eq!(feature.branch, branch("機能"));
+    assert_eq!(feature.base, Some("main".to_owned()));
+    assert_eq!(subjects(&feature.commits), ["二", "一"]);
+    assert_eq!(
+        feature.commits[0].refs,
+        [RefLabel::Local("機能".to_owned())]
+    );
+    assert_eq!(
+        feature.files,
+        [
+            change(ChangeKind::Added, "feature", lines(1, 0)),
+            change(ChangeKind::Modified, "shared", lines(1, 0)),
+        ]
+    );
+    assert_eq!(feature.merge_base, Some(fork.clone()));
+    let range = DiffRange::Between {
+        old: fork,
+        new: feature.branch.tip.clone(),
+    };
+    assert_eq!(
+        written(&diff(&repository, &feature.files[1], range)),
+        [" 1", "+2"]
+    );
+
+    let merged = branch_detail(&repository, "merged");
+    assert_eq!(merged.branch.standing, Standing::Merged);
+    assert_eq!(subjects(&merged.commits), ["fork", "始まり"]);
+    assert_eq!((merged.files, merged.merge_base), (vec![], None));
+
+    let base = branch_detail(&repository, "main");
+    assert_eq!(base.branch.tip, main);
+    assert_eq!(base.branch.standing, Standing::Base);
+    assert_eq!(subjects(&base.commits), ["main", "fork", "始まり"]);
+}
+
+#[test]
+fn shows_a_branch_that_shares_no_commit_with_the_base() {
+    let fixture = Fixture::new();
+    fixture.commit("始まり");
+    fixture.git(&["switch", "--quiet", "--orphan", "pages"]);
+    fixture.commit("pages");
+
+    let pages = branch_detail(&fixture.open(), "pages");
+
+    assert_eq!(subjects(&pages.commits), ["pages"]);
+    assert_eq!((pages.files, pages.merge_base), (vec![], None));
+}
+
+#[test]
+fn shows_the_whole_history_of_a_branch_without_a_base() {
+    let fixture = Fixture::new();
+    fixture.commit("始まり");
+    fixture.git(&["branch", "--move", "trunk"]);
+    let repository = fixture.open();
+
+    let trunk = branch_detail(&repository, "trunk");
+    assert_eq!(trunk.branch.standing, Standing::NoBase);
+    assert_eq!(trunk.base, None);
+    assert_eq!(subjects(&trunk.commits), ["始まり"]);
+
+    assert_eq!(
+        repository.answer(&Query::Branch("main".to_owned())),
+        Err(GitError::NoSuchBranch("main".to_owned()))
+    );
+}
+
+#[test]
+fn shows_the_patch_of_every_changed_file() {
+    let fixture = Fixture::new();
+    fixture.write("*", "1\n2\n3\n4\n5\n6\n");
+    fixture.write("a", "a\n");
+    fixture.write("deleted", "gone\n");
+    fixture.write("old name", "1\n2\n3\n4\n5\n6\n7\n");
+    fixture.commit("始まり");
+    fixture.write("*", "1\n2\n3\n4\nfive\n6\n");
+    fixture.git(&["add", "*"]);
+    fixture.write("a", "not a star\n");
+    fs::remove_file(fixture.root().join("deleted")).unwrap();
+    fixture.git(&["mv", "old name", "新しい\n名前"]);
+    fixture.write("新しい\n名前", "1\n2\n3\n4\n5\n6\nseven\n");
+    let repository = fixture.open();
+
+    let patches: Vec<_> = overview(&repository)
+        .changes
+        .iter()
+        .map(|file| diff(&repository, file, DiffRange::Uncommitted))
+        .collect();
+
+    assert_eq!(
+        patches.iter().map(written).collect::<Vec<_>>(),
+        [
+            vec![" 2", " 3", " 4", "-5", "+five", " 6"],
+            vec!["-a", "+not a star"],
+            vec!["-gone"],
+            vec![" 4", " 5", " 6", "-7", "+seven"],
+        ]
+    );
+    assert_eq!(
+        patches[3].notes[1..],
+        ["rename from old name", "rename to \"新しい\\n名前\""]
+    );
+}
+
+#[test]
+fn shows_the_patch_of_a_staged_file_before_the_first_commit() {
+    let fixture = Fixture::new();
+    fixture.write("f", "1\n");
+    fixture.git(&["add", "f"]);
+    fixture.write("f", "1\n2\n");
+    let repository = fixture.open();
+
+    let patch = diff(
+        &repository,
+        &overview(&repository).changes[0],
+        DiffRange::Uncommitted,
+    );
+
+    assert_eq!(written(&patch), ["+1", "+2"]);
+}
+
+#[test]
+fn shows_an_untracked_file_as_git_does_once_it_is_added() {
+    let fixture = Fixture::new();
+    fixture.commit("始まり");
+    fixture.write("binary", "\0");
+    fixture.write("empty", "");
+    fixture.write("text", "一\r\n\n\tthree");
+    write_script(&fixture.root().join("script"), "exit");
+    symlink("/dev/zero", fixture.root().join("symlink")).unwrap();
+    let repository = fixture.open();
+    let files = overview(&repository).changes;
+    let patches = |range: DiffRange| -> Vec<Patch> {
+        files
+            .iter()
+            .map(|file| diff(&repository, file, range.clone()))
+            .collect()
+    };
+
+    let untracked = patches(DiffRange::Untracked);
+    fixture.git(&["add", "--intent-to-add", "."]);
+    let added = patches(DiffRange::Uncommitted);
+
+    assert_eq!(files.len(), 5);
+    assert_eq!(untracked, added);
+}
+
+#[test]
+fn says_that_an_untracked_file_is_gone_or_is_a_repository() {
+    let fixture = Fixture::new();
+    fixture.git(&["init", "--quiet", "nested"]);
+    let repository = fixture.open();
+    let nested = &overview(&repository).changes[0];
+
+    let patch = diff(&repository, nested, DiffRange::Untracked);
+    assert_eq!(patch.notes, ["Nested repository"]);
+    assert_eq!(patch.hunks, []);
+
+    let gone = repository.answer(&Query::Diff(DiffTarget {
+        path: RepoPath::new("gone"),
+        old_path: None,
+        range: DiffRange::Untracked,
+    }));
+    assert_eq!(
+        gone,
+        Err(GitError::Unreadable {
+            path: RepoPath::new("gone"),
+            reason: "No such file or directory (os error 2)".to_owned()
+        })
+    );
+}
+
+#[test]
+fn reads_only_the_beginning_of_an_enormous_patch() {
+    const LINE: &str = "0123456789abcde";
+    const LIMIT: usize = 8 << 20;
+    let fixture = Fixture::new();
+    let content = format!("{LINE}\n").repeat(LIMIT / 16 + 1000);
+    fixture.write("untracked", &content);
+    let repository = fixture.open();
+    let file = change(ChangeKind::Untracked, "untracked", lines(0, 0));
+    let assert_cut = |patch: Patch| {
+        assert!(patch.truncated);
+        let shown = &patch.hunks[0].lines;
+        assert!(shown.len() > LIMIT / 17 - 100 && shown.len() <= LIMIT / 16);
+        assert!(shown.iter().all(|line| line.text == LINE));
+    };
+
+    assert_cut(diff(&repository, &file, DiffRange::Untracked));
+
+    let commit = fixture.commit("始まり");
+    assert_cut(diff(&repository, &file, DiffRange::Commit(commit)));
+}
+
+#[test]
+fn passes_a_path_that_is_not_utf8_to_git_unchanged() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+    // macOS refuses such a name on disk, so it exists only in the commit.
+    let name = OsString::from_vec(b"caf\xe9".to_vec());
+    let fixture = Fixture::new();
+    fixture.write("content", "1\n");
+    let blob = fixture.git(&["hash-object", "-w", "content"]);
+    let mut entry = OsString::from(format!("100644,{},", blob.trim_end()));
+    entry.push(&name);
+    fixture.git(&[
+        "update-index".as_ref(),
+        "--add".as_ref(),
+        "--cacheinfo".as_ref(),
+        entry.as_os_str(),
+    ]);
+    fixture.git(&["commit", "--quiet", "--message", "始まり"]);
+    let commit = fixture.sha("HEAD");
+    let repository = fixture.open();
+
+    let files = commit_detail(&repository, &commit).files;
+
+    assert_eq!(files[0].path, RepoPath::new(name));
+    assert_eq!(files[0].path.display(), "caf\u{fffd}");
+    assert_eq!(
+        written(&diff(&repository, &files[0], DiffRange::Commit(commit))),
+        ["+1"]
+    );
 }

@@ -51,19 +51,18 @@ fn changes(
         let same = file.unverified.is_some()
             && (state.is_none() || file.churn.is_none() || restored.contains(&file.path));
         let unmerged = state == Some(Tracked::Unmerged);
-        (unmerged || !same).then(|| ChangedFile {
-            path: file.path,
-            old_path: file.old_path,
+        if same && !unmerged {
+            return None;
+        }
+        let change = file.into_change();
+        Some(ChangedFile {
             kind: if unmerged {
                 ChangeKind::Unmerged
             } else {
-                file.kind
+                change.kind
             },
             staged: matches!(state, Some(Tracked::Changed { index: true, .. })),
-            churn: file.churn.unwrap_or(Churn::Lines {
-                added: 0,
-                removed: 0,
-            }),
+            ..change
         })
     });
     let untracked = status

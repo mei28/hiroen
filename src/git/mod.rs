@@ -3,6 +3,8 @@
 
 mod changes;
 pub mod command;
+mod diff;
+mod history;
 mod overview;
 mod parse;
 mod past;
@@ -23,7 +25,7 @@ use parse::Malformed;
 use past::Past;
 use worktrees::DetachedPositions;
 
-use crate::model::{Answer, Query};
+use crate::model::{Answer, Query, RepoPath};
 
 /// The first version with everything used here. Its release notes add `--no-lazy-fetch`, whose
 /// variable `GIT_NO_LAZY_FETCH` an older git ignores without a word, and
@@ -39,6 +41,12 @@ pub enum GitError {
     Failed { command: String, message: String },
     #[error("git {}.{} では動きません。{}.{} 以降が必要です", found.0, found.1, OLDEST_GIT.0, OLDEST_GIT.1)]
     TooOld { found: (u32, u32) },
+    /// The branch was there when its name was read.
+    #[error("ブランチ {0} はもうありません")]
+    NoSuchBranch(String),
+    /// An untracked file, which hiroen reads itself.
+    #[error("{} を読めません: {reason}", path.display())]
+    Unreadable { path: RepoPath, reason: String },
     /// git answered in a form hiroen does not know.
     #[error("git {command} の出力を読めません: {detail}")]
     Unexpected { command: String, detail: String },
@@ -81,7 +89,10 @@ impl Repository {
     pub fn answer(&self, query: &Query) -> Result<Answer, GitError> {
         match query {
             Query::Overview => overview::read(self).map(Answer::Overview),
-            _ => todo!(),
+            Query::History => history::of_head(&self.top_level).map(Answer::History),
+            Query::Commit(sha) => history::commit(&self.top_level, sha).map(Answer::Commit),
+            Query::Branch(name) => history::branch(self, name).map(Answer::Branch),
+            Query::Diff(target) => diff::read(&self.top_level, target).map(Answer::Diff),
         }
     }
 

@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::refs::{Ref, Refs};
-use crate::model::{ChangeKind, Churn, Commit, Divergence, RepoPath, Sha, Timestamp};
+use crate::model::{ChangeKind, ChangedFile, Churn, Commit, Divergence, RepoPath, Sha, Timestamp};
 
 /// git printed something hiroen does not know, with what it was.
 #[derive(Debug, PartialEq, Eq)]
@@ -207,6 +207,21 @@ pub(super) struct DiffEntry {
     pub(super) unverified: Option<Sha>,
 }
 
+impl DiffEntry {
+    pub(super) fn into_change(self) -> ChangedFile {
+        ChangedFile {
+            path: self.path,
+            old_path: self.old_path,
+            kind: self.kind,
+            staged: false,
+            churn: self.churn.unwrap_or(Churn::Lines {
+                added: 0,
+                removed: 0,
+            }),
+        }
+    }
+}
+
 pub(super) fn diff_entries(output: &[u8]) -> Result<Vec<DiffEntry>, Malformed> {
     let mut fields = Fields::new(output);
     let mut entries = Vec::new();
@@ -351,6 +366,27 @@ fn commit(fields: &mut Fields) -> Result<Commit, Malformed> {
         refs: Vec::new(),
         subject: fields.text()?,
     })
+}
+
+/// One commit, its message without the subject, and its files.
+pub(super) fn commit_with_files(
+    output: &[u8],
+) -> Result<(Commit, String, Vec<DiffEntry>), Malformed> {
+    let mut fields = Fields::new(output);
+    let commit = commit(&mut fields)?;
+    let body = fields.text()?.trim_end().to_owned();
+    // An empty line comes between the message and the files.
+    let files = fields.rest.strip_prefix(b"\n").unwrap_or(fields.rest);
+    Ok((commit, body, diff_entries(files)?))
+}
+
+/// The first best common ancestor in what `git rev-parse one...other` prints: both commits,
+/// then each ancestor after a `^`.
+pub(super) fn merge_base(output: &[u8]) -> Result<Option<Sha>, Malformed> {
+    Ok(text(output)
+        .lines()
+        .find_map(|line| line.strip_prefix('^'))
+        .map(Sha::new))
 }
 
 #[derive(Debug, PartialEq, Eq)]

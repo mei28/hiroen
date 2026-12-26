@@ -52,17 +52,25 @@ pub fn parse(diff: &[u8]) -> Patch {
     for hunk in &mut patch.hunks {
         mark_changed_words(&mut hunk.lines);
     }
+    drop_ordinary_mode(&mut patch);
+    patch
+}
+
+fn drop_ordinary_mode(patch: &mut Patch) {
     if !patch.hunks.is_empty() || patch.notes.len() > 1 {
         patch
             .notes
             .retain(|note| !ORDINARY_MODES.contains(&note.as_str()));
     }
-    patch
 }
 
-/// An untracked file as a patch that adds every line.
-pub fn of_new_file(content: &[u8]) -> Patch {
-    let mut patch = Patch::default();
+/// An untracked file as a patch that adds every line. `mode` is the one git would give it, such
+/// as `100644`.
+pub fn of_new_file(content: &[u8], mode: &str) -> Patch {
+    let mut patch = Patch {
+        notes: vec![format!("new file mode {mode}")],
+        ..Patch::default()
+    };
     if is_binary(content) {
         patch.notes.push(BINARY_NOTE.to_owned());
     } else if !content.is_empty() {
@@ -82,10 +90,11 @@ pub fn of_new_file(content: &[u8]) -> Patch {
                 .collect(),
         });
     }
+    drop_ordinary_mode(&mut patch);
     patch
 }
 
-/// git's own rule.
+/// By git's own rule.
 pub(crate) fn is_binary(content: &[u8]) -> bool {
     content.iter().take(8000).any(|&byte| byte == 0)
 }
@@ -568,7 +577,7 @@ mod tests {
 
     #[test]
     fn shows_a_new_file_as_added_lines() {
-        let patch = of_new_file("一\r\n\n\tthree".as_bytes());
+        let patch = of_new_file("一\r\n\n\tthree".as_bytes(), "100644");
 
         assert_eq!(patch.hunks.len(), 1);
         assert_eq!(patch.hunks[0].new_start, 1);
@@ -580,12 +589,20 @@ mod tests {
                 (Added, 0, 3, "\tthree"),
             ]
         );
-        assert_eq!(of_new_file(b""), Patch::default());
+        assert_eq!(patch.notes, [""; 0]);
+    }
+
+    #[test]
+    fn notes_the_mode_of_a_new_file_that_is_empty_or_not_ordinary() {
+        let notes = |content: &[u8], mode| of_new_file(content, mode).notes;
+
+        assert_eq!(notes(b"", "100644"), ["new file mode 100644"]);
+        assert_eq!(notes(b"x", "120000"), ["new file mode 120000"]);
     }
 
     #[test]
     fn does_not_show_the_bytes_of_a_new_binary_file() {
-        let patch = of_new_file(b"\x7fELF\0\0\n");
+        let patch = of_new_file(b"\x7fELF\0\0\n", "100644");
 
         assert_eq!(patch.hunks, []);
         assert_eq!(patch.notes, ["Binary file"]);
@@ -595,9 +612,9 @@ mod tests {
     fn looks_for_a_nul_only_where_git_looks() {
         let mut content = vec![b'a'; 8000];
         content.push(0);
-        assert_eq!(of_new_file(&content).hunks.len(), 1);
+        assert_eq!(of_new_file(&content, "100644").hunks.len(), 1);
 
         content[7999] = 0;
-        assert_eq!(of_new_file(&content).hunks, []);
+        assert_eq!(of_new_file(&content, "100644").hunks, []);
     }
 }
