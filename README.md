@@ -6,16 +6,28 @@ A 広縁 is the space by the window of a Japanese inn room, where two chairs fac
 down, look out and go back to what you were doing. (The same sound also means a wedding reception.
 This is the one with the chairs.)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+  <img src="docs/images/overview-light.png" width="612" alt="The first screen: changes, commits, branches and worktrees of a repository named ryokan">
+</picture>
+
 One screen lists, from top to bottom:
 
 - **Changes**: every file that differs from the last commit, new files included. A small dot marks
   what is staged.
 - **Commits**: the newest 8 of the current branch. The row below them opens the whole history.
 - **Branches**: how far each is from the base branch, or that it is merged.
-- **Worktrees**: branch, number of changes, commits ahead of the base branch, age of the last commit.
+- **Worktrees**: branch, number of changes, distance from the base branch, age of the last commit.
 
 `→` opens the selected row in the same place: a diff, a commit, or what a branch adds. `←` returns to
 the row you came from.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diff-dark.png">
+  <img src="docs/images/diff-light.png" width="612" alt="A diff with line numbers, syntax colors and the changed words marked">
+</picture>
+
+The key hints and messages on the screen are in Japanese.
 
 ## Keys
 
@@ -43,6 +55,14 @@ hiroen runs on macOS and Linux and needs git 2.45.1 or newer on `PATH`. An older
 request not to fetch missing objects, so hiroen refuses to start with one.
 
 ### Nix (flake)
+
+Try it without installing:
+
+```sh
+nix run github:mei28/hiroen -- ~/src/x
+```
+
+Or add it to a flake:
 
 ```nix
 # flake.nix
@@ -108,6 +128,17 @@ reverse video and changed words are underlined. After a switch between light and
 - In a partial clone, a commit whose files were never fetched shows git's error.
 - Worktrees are listed but do not open. Switching to one, several repositories on one screen, the
   history as a graph, and a configuration file are planned for version 2.
+
+## Development
+
+```sh
+just check          # fmt, clippy and tests
+just check-nix      # the same through the flake, and nix build
+just check-linux    # the same on Linux, in Docker
+just bench ~/src/x  # times opening, moving and idling on a repository
+```
+
+[docs/decisions.md](docs/decisions.md) records the choices behind hiroen and what was measured.
 
 ## Credits
 
