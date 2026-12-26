@@ -645,9 +645,10 @@ pub fn diff(path: &RepoPath, patch: &Patch, syntax: &[SyntaxSpans]) -> Vec<Row> 
 }
 
 /// The counts of the patch itself, which may be newer than the row it was opened from. None
-/// when the patch does not hold every line.
+/// when the patch does not hold every line, or has something to say instead of lines.
 pub fn diff_header(path: &RepoPath, patch: &Patch) -> Option<Vec<Span>> {
-    if patch.truncated || patch.hunks.is_empty() {
+    let is_described = patch.hunks.is_empty() && !patch.notes.is_empty();
+    if patch.truncated || is_described {
         return None;
     }
     let count = |kind| patch_lines(patch).filter(|line| line.kind == kind).count();

@@ -903,13 +903,12 @@ fn a_branch_without_a_base_shows_its_commits_and_no_standing() {
 #[test]
 fn a_patch_without_lines_says_what_it_is() {
     let mut world = World::new();
-    world.patch = Patch::default();
+    world.patch = Patch {
+        notes: vec!["old mode 100644".into(), "new mode 100755".into()],
+        ..Patch::default()
+    };
     let mut session = Session::open(world, 100, 34);
     session.press(Open);
-    assert_eq!(session.lines()[2], "    差分はありません");
-
-    session.world.patch.notes = vec!["old mode 100644".into(), "new mode 100755".into()];
-    session.refresh();
     let lines = session.lines();
     assert_eq!(lines[2], "    old mode 100644");
     assert_eq!(lines[3], "    new mode 100755");
@@ -917,6 +916,22 @@ fn a_patch_without_lines_says_what_it_is() {
         lines[0].ends_with("+235 −17"),
         "the counts of the row it came from"
     );
+}
+
+#[test]
+fn a_diff_whose_changes_were_committed_becomes_empty() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press(Open);
+    session.world.patch = Patch::default();
+    session.refresh();
+    let lines = session.lines();
+    assert!(
+        lines[0].ends_with("rex-explorer-float.patch   +0 −0"),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(lines[2], "    差分はありません");
+    assert_eq!(lines[3], "");
 }
 
 #[test]
