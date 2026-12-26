@@ -381,12 +381,13 @@ fn leave_goes_back_and_quits_only_on_the_overview() {
 fn a_refresh_keeps_the_same_thing_selected_at_the_same_height() {
     let mut session = Session::open(World::new(), 100, 14);
     session.press_all([Down; 12]);
+    session.press_all([Up; 4]);
     let before = session.lines();
     let new = file("a-new-file", ChangeKind::Modified, 1, 1);
     session.world.overview.changes.insert(0, new);
     session.refresh();
     let after = session.lines();
-    assert!(after[10].starts_with('▎'), "{after:#?}");
+    assert!(after[6].starts_with('▎'), "{after:#?}");
     assert_eq!(before[2..12], after[2..12], "nothing moves on the screen");
 }
 

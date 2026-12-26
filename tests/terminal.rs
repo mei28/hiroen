@@ -287,6 +287,20 @@ fn held_keys_do_not_queue_up_frames() {
 }
 
 #[test]
+fn an_arrow_key_that_arrives_in_two_parts_is_not_escape() {
+    let mut terminal = Terminal::start(false);
+    terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
+    terminal.send(b"\x1b");
+    thread::sleep(Duration::from_millis(2));
+    terminal.send(b"[B");
+    terminal.wait_until("the second row", |t| {
+        t.selected().contains("rex-explorer.nix")
+    });
+    terminal.send(b"\x1b");
+    terminal.end().unwrap();
+}
+
+#[test]
 fn y_puts_the_path_on_the_clipboard_through_the_terminal() {
     let mut terminal = Terminal::start(false);
     terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
