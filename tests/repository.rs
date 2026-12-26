@@ -145,7 +145,7 @@ fn does_not_open_a_repository_without_a_work_tree() {
 #[test]
 fn does_not_open_with_a_git_that_would_ignore_a_protection() {
     let directory = tempfile::tempdir().unwrap();
-    write_script(&directory.path().join("git"), "echo 'git version 2.44.9'");
+    write_script(&directory.path().join("git"), "echo 'git version 2.45.0'");
     if !in_environment(
         "does_not_open_with_a_git_that_would_ignore_a_protection",
         &[("PATH", directory.path().as_os_str())],
@@ -155,10 +155,10 @@ fn does_not_open_with_a_git_that_would_ignore_a_protection() {
 
     let error = Repository::discover("/".as_ref()).err().unwrap();
 
-    assert_eq!(error, GitError::TooOld { found: (2, 44) });
+    assert_eq!(error, GitError::TooOld { found: (2, 45, 0) });
     assert_eq!(
         error.to_string(),
-        "git 2.44 では動きません。2.45 以降が必要です"
+        "git 2.45.0 では動きません。2.45.1 以降が必要です"
     );
 }
 

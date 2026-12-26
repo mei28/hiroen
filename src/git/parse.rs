@@ -12,14 +12,19 @@ use crate::model::{ChangeKind, ChangedFile, Churn, Commit, Divergence, RepoPath,
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Malformed(pub(super) String);
 
-/// `git version 2.50.1 (Apple Git-155)` to `(2, 50)`.
-pub(super) fn version(output: &[u8]) -> Result<(u32, u32), Malformed> {
+/// `git version 2.50.1 (Apple Git-155)` to `(2, 50, 1)`. A build between two releases, such as
+/// `2.45.GIT`, has no third number and counts as the older one.
+pub(super) fn version(output: &[u8]) -> Result<(u32, u32, u32), Malformed> {
     let text = String::from_utf8_lossy(output);
     let number = text.trim().strip_prefix("git version ");
     number
         .and_then(|number| {
-            let mut parts = number.split(['.', ' ']);
-            Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+            let mut parts = number.split(['.', '-', ' ']).map(|part| part.parse().ok());
+            Some((
+                parts.next()??,
+                parts.next()??,
+                parts.next().flatten().unwrap_or(0),
+            ))
         })
         .ok_or_else(|| Malformed(text.trim().to_owned()))
 }
@@ -463,13 +468,13 @@ mod tests {
 
     #[test]
     fn reads_the_version_of_every_build_of_git() {
-        assert_eq!(version(b"git version 2.56.1\n"), Ok((2, 56)));
+        assert_eq!(version(b"git version 2.56.1\n"), Ok((2, 56, 1)));
         assert_eq!(
             version(b"git version 2.50.1 (Apple Git-155)\n"),
-            Ok((2, 50))
+            Ok((2, 50, 1))
         );
-        assert_eq!(version(b"git version 3.0.0-rc1\n"), Ok((3, 0)));
-        assert_eq!(version(b"git version 2.45.GIT\n"), Ok((2, 45)));
+        assert_eq!(version(b"git version 3.0.0-rc1\n"), Ok((3, 0, 0)));
+        assert_eq!(version(b"git version 2.45.GIT\n"), Ok((2, 45, 0)));
         assert_eq!(
             version(b"hub version 2\n"),
             Err(Malformed("hub version 2".to_owned()))

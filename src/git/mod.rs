@@ -27,10 +27,12 @@ use worktrees::DetachedPositions;
 
 use crate::model::{Answer, Query, RepoPath};
 
-/// The first version with everything used here. Its release notes add `--no-lazy-fetch`, whose
-/// variable `GIT_NO_LAZY_FETCH` an older git ignores without a word, and
-/// `for-each-ref --include-root-refs`.
-const OLDEST_GIT: (u32, u32) = (2, 45);
+/// The first version that never fetches a missing object when `GIT_NO_LAZY_FETCH` is set. 2.45.0
+/// knows the variable, but `git show` and `git diff` still connect to the remote, and an older
+/// one ignores it without a word. Everything else used here is older.
+const OLDEST_GIT: Version = (2, 45, 1);
+
+pub type Version = (u32, u32, u32);
 
 /// git did not answer. The message is what git printed, ready for the screen.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -39,8 +41,8 @@ pub enum GitError {
     Start(String),
     #[error("git {command}: {message}")]
     Failed { command: String, message: String },
-    #[error("git {}.{} では動きません。{}.{} 以降が必要です", found.0, found.1, OLDEST_GIT.0, OLDEST_GIT.1)]
-    TooOld { found: (u32, u32) },
+    #[error("git {} では動きません。{} 以降が必要です", dotted(found), dotted(&OLDEST_GIT))]
+    TooOld { found: Version },
     /// The branch was there when its name was read.
     #[error("ブランチ {0} はもうありません")]
     NoSuchBranch(String),
@@ -50,6 +52,10 @@ pub enum GitError {
     /// git answered in a form hiroen does not know.
     #[error("git {command} の出力を読めません: {detail}")]
     Unexpected { command: String, detail: String },
+}
+
+fn dotted((major, minor, patch): &Version) -> String {
+    format!("{major}.{minor}.{patch}")
 }
 
 /// One work tree of a repository. Cheap to share between threads.
