@@ -1,0 +1,1170 @@
+//! Every page as the user sees it, driven through App alone.
+
+mod by_hand;
+#[path = "by_hand/session.rs"]
+mod session;
+
+use std::time::Duration;
+
+use by_hand::*;
+use hiroen::{
+    app::{
+        Action::{self, *},
+        Effect, LoadId,
+    },
+    git::GitError,
+    model::{
+        Answer, ChangeKind, Churn, Head, LineKind, Overview, Patch, Query, RepoPath, Standing,
+        Syntax, SyntaxSpans, Worktree, WorktreeState,
+    },
+    theme::Tint,
+};
+use ratatui::style::Color;
+use session::Session;
+
+/// The expected screen. "‖" stands for the space that pushes the rest of its line to the right
+/// margin, and "───" for a rule.
+fn screen(width: usize, text: &str) -> Vec<String> {
+    let line = |line: &str| match line.split_once(" ‖ ") {
+        Some((left, right)) => {
+            let taken = hiroen::text::width(left) + hiroen::text::width(right);
+            format!("{left}{}{right}", " ".repeat(width - 2 - taken))
+        }
+        None if line == "───" => "─".repeat(width),
+        None => line.to_owned(),
+    };
+    text.lines().skip(1).map(line).collect()
+}
+
+fn assert_screen(actual: Vec<String>, expected: Vec<String>) {
+    let difference = actual.iter().zip(&expected).position(|(a, b)| a != b);
+    assert!(
+        actual == expected,
+        "line {difference:?} differs, {} lines instead of {}\n{}",
+        actual.len(),
+        expected.len(),
+        actual.join("\n")
+    );
+}
+
+#[test]
+fn the_overview_shows_the_four_sections_in_the_order_of_the_mock() {
+    let mut session = Session::open(World::new(), 100, 34);
+    assert_screen(
+        session.lines(),
+        screen(
+            100,
+            "
+  dotfiles  main ↑1   6 files  +306 −31
+───
+  CHANGES 6
+▎   M  .config/nix/pkgs/rex-explorer-float.patch ‖ +235 −17
+    M● .config/nix/pkgs/rex-explorer.nix ‖ +2 −1
+    M  .config/rex/explorer.lua ‖ +4 −1
+    M  .config/rex/float.lua ‖ +37 −11
+    M  docs/rex.md ‖ +7 −1
+    +  .config/rex/git.lua ‖ +21 −0
+
+  COMMITS 1335
+    ● [main] perf(rex): cut the needless work behind ctrl+q g ‖ c710ad5   65m
+    ● [origin/main] feat(rex): open DiffDeck on ctrl+q g outside a repository ‖ 9aeac56    2h
+    ● refactor(rex): let other actions ask git and toggle DiffDeck ‖ 90c42bc    2h
+    ● feat(rex): open Rex Explorer's Git view on ctrl+q g ‖ 5183bda    2h
+    ● refactor(rex): move the float toggle out of diffdeck.lua ‖ 7f9ccd2    3h
+    ● feat(skills): lead kenq with the research flow ‖ 84b38cc   20h
+    ● fix(skills): make kenq raise one point at a time ‖ f292bff   20h
+    ● docs(readme): describe kenq as a companion ‖ 3d92db6   20h
+      all 1335 commits ›
+
+  BRANCHES 5
+    ● main  perf(rex): cut the needless work ‖ 65 minutes
+      feat/copilot-native-lsp  feat(nvim): add :LspInfo ‖ merged  9 months
+      remote-nix  fix: adjust ShellCheck severity ‖ merged  1 year, 2 months
+      ebi  update ‖ ↑2 ↓522  1 year, 8 months
+      wez  update ‖ ↑1 ↓571  2 years
+
+  WORKTREES 3
+    ● main  ~/dotfiles ‖ 6 changes  2h
+      i12-yazi-float  ~/dotfiles/.bonsai/i12-yazi-float ‖ 3 changes  ↑2  4m
+      i13-herdrex-trial  ~/dotfiles/.bonsai/i13-herdrex-trial ‖ clean  ↑5  26m
+───
+  ↑↓ 選ぶ   → 開く   Tab 次の見出し   y コピー   Esc 閉じる",
+        ),
+    );
+}
+
+#[test]
+fn up_and_down_step_over_headings_and_blank_rows() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Down; 5]);
+    assert!(session.selected().contains(".config/rex/git.lua"));
+    session.press(Down);
+    assert!(session.selected().contains("c710ad5"));
+    session.press(Up);
+    assert!(session.selected().contains(".config/rex/git.lua"));
+}
+
+#[test]
+fn down_scrolls_one_row_ahead_of_the_selection_and_reaches_the_end() {
+    let mut session = Session::open(World::new(), 100, 14);
+    session.press_all([Down; 8]);
+    let lines = session.lines();
+    assert!(lines[10].starts_with('▎'), "{lines:#?}");
+    assert!(
+        lines[11].contains("5183bda"),
+        "the next row shows: {lines:#?}"
+    );
+    session.press_all([Down; 30]);
+    let lines = session.lines();
+    assert!(
+        lines[11].starts_with("▎     i13-herdrex-trial"),
+        "{lines:#?}"
+    );
+    assert!(lines[13].ends_with("100%"), "{lines:#?}");
+}
+
+#[test]
+fn a_page_moves_by_the_height_of_the_rows_less_two() {
+    let mut session = Session::open(World::new(), 100, 14);
+    // Ten rows are visible, so a page is eight items: six files and two commits.
+    session.press(PageDown);
+    assert!(session.selected().contains("90c42bc"));
+    session.press(PageUp);
+    assert!(session.selected().contains("rex-explorer-float.patch"));
+    assert!(
+        session.lines()[2].contains("CHANGES"),
+        "the first heading is back"
+    );
+}
+
+#[test]
+fn last_shows_the_final_rows_and_first_returns_to_the_heading() {
+    let mut session = Session::open(World::new(), 100, 14);
+    session.press(Last);
+    assert!(session.selected().contains("i13-herdrex-trial"));
+    assert!(session.lines()[13].ends_with("100%"));
+    session.press(First);
+    assert!(session.selected().contains("rex-explorer-float.patch"));
+    let lines = session.lines();
+    assert!(lines[2].contains("CHANGES"));
+    assert!(lines[13].ends_with("33%"), "10 of 30 rows: {lines:#?}");
+}
+
+#[test]
+fn tab_goes_to_the_first_row_of_the_next_section_and_back() {
+    let mut session = Session::open(World::new(), 100, 34);
+    let mut starts = vec![];
+    for action in [
+        NextGroup,
+        NextGroup,
+        NextGroup,
+        NextGroup,
+        PreviousGroup,
+        PreviousGroup,
+    ] {
+        session.press(action);
+        starts.push(session.selected().chars().take(12).collect::<String>());
+    }
+    assert_eq!(
+        starts,
+        [
+            "● [main] per",
+            "● main  perf",
+            "● main  ~/do",
+            "● main  ~/do",
+            "● main  perf",
+            "● [main] per",
+        ]
+    );
+}
+
+#[test]
+fn a_click_selects_and_a_second_click_opens() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press(Click { y: 5 });
+    assert!(session.selected().contains("explorer.lua"));
+    session.press(Click { y: 2 });
+    assert!(
+        session.selected().contains("explorer.lua"),
+        "a heading cannot be selected"
+    );
+    session.press(Click { y: 0 });
+    assert!(
+        session.selected().contains("explorer.lua"),
+        "nor can the header"
+    );
+    session.press(Click { y: 5 });
+    assert!(session.lines()[0].starts_with("  dotfiles › .config/rex/explorer.lua"));
+}
+
+#[test]
+fn a_diff_shows_line_numbers_markers_and_hunks() {
+    let mut session = Session::open(World::new(), 100, 30);
+    session.press_all([Down, Down, Down, Open]);
+    let mut expected = screen(
+        100,
+        "
+  dotfiles › .config/rex/float.lua   +3 −1
+───
+    @@ 9 fn paint(
+▎    9   fn paint() {
+    10 -     let width = 80;
+    10 +     let width = 120;
+    11       draw(width);
+
+    @@ 40
+    40   }
+    41 + // end
+    42 + // of file
+",
+    );
+    expected.resize(28, String::new());
+    expected.extend(screen(
+        100,
+        "
+───
+  ↑↓ 選ぶ   → 開く   ← 戻る   Tab 次のまとまり   y コピー   q 閉じる",
+    ));
+    assert_screen(session.lines(), expected);
+}
+
+#[test]
+fn a_commit_shows_its_message_and_its_files() {
+    let mut session = Session::open(World::new(), 100, 30);
+    session.press_all([NextGroup, Open]);
+    assert_screen(
+        session.lines()[..13].to_vec(),
+        screen(
+            100,
+            "
+  dotfiles › COMMIT  c710ad5   mei  65m
+───
+    [main] perf(rex): cut the needless work behind ctrl+q g
+
+    Each arrow key started four commands.
+
+    The patch drops both.
+
+  FILES 2  +44 −11
+▎   M  .config/rex/float.lua ‖ +37 −11
+    A  docs/rex.md ‖ +7 −0
+",
+        )
+        .into_iter()
+        .chain([String::new(), String::new()])
+        .collect(),
+    );
+}
+
+#[test]
+fn a_merged_branch_says_so_and_shows_its_history() {
+    let mut session = Session::open(World::new(), 100, 30);
+    session.press_all([NextGroup, NextGroup, Down, Open]);
+    assert_screen(
+        session.lines()[..6].to_vec(),
+        screen(
+            100,
+            "
+  dotfiles › BRANCH  feat/copilot-native-lsp   merged into main
+───
+  ALREADY IN MAIN
+▎   ● update ‖ a111111    1y
+    ● add ebi.nvim ‖ b222222    1y
+
+",
+        ),
+    );
+}
+
+#[test]
+fn a_diverged_branch_shows_its_own_commits_and_the_sum_of_its_files() {
+    let mut session = Session::open(World::new(), 100, 30);
+    session.press_all([NextGroup, NextGroup, Down, Down, Down, Open]);
+    assert_screen(
+        session.lines()[..9].to_vec(),
+        screen(
+            100,
+            "
+  dotfiles › BRANCH  ebi   ↑2 ↓522  from main
+───
+  COMMITS ONLY HERE 2
+▎   ● update ‖ a111111    1y
+    ● add ebi.nvim ‖ b222222    1y
+
+  CHANGED SINCE MAIN
+    A  nvim/lua/plugins/ebi.lua ‖ +30 −0
+
+",
+        ),
+    );
+}
+
+#[test]
+fn the_base_branch_and_the_last_commit_row_open_a_history() {
+    let mut session = Session::open(World::new(), 100, 30);
+    session.press_all([NextGroup, NextGroup, Open]);
+    let lines = session.lines();
+    assert_eq!(lines[0], "  dotfiles › COMMITS  main");
+    assert!(lines[2].starts_with("▎   ● update"), "{lines:#?}");
+
+    session.press_all([Back, Up, Open]);
+    let lines = session.lines();
+    assert_eq!(lines[0], "  dotfiles › COMMITS  main");
+    assert!(lines[2].starts_with("▎   ● commit number 0"), "{lines:#?}");
+    assert!(lines[29].ends_with("43%"), "26 of 60 rows: {lines:#?}");
+}
+
+#[test]
+fn a_worktree_says_that_switching_comes_later() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Last, Open]);
+    let lines = session.lines();
+    assert_eq!(lines[33], "  worktree への切り替えは第 2 版");
+    assert!(lines[2].contains("CHANGES"), "the page stays");
+}
+
+#[test]
+fn copy_takes_the_path_the_line_the_commit_and_the_branch() {
+    let mut session = Session::open(World::new(), 100, 34);
+    let copy = |session: &mut Session| match session.press(Copy).as_slice() {
+        [Effect::Copy(text)] => text.clone(),
+        other => panic!("copied nothing: {other:?}"),
+    };
+    assert_eq!(
+        copy(&mut session),
+        ".config/nix/pkgs/rex-explorer-float.patch"
+    );
+    assert_eq!(
+        session.lines()[33],
+        "  コピー: .config/nix/pkgs/rex-explorer-float.patch"
+    );
+    session.press(NextGroup);
+    assert_eq!(copy(&mut session), sha("c710ad5").as_str());
+    session.press(NextGroup);
+    assert_eq!(copy(&mut session), "main");
+    session.press(NextGroup);
+    assert_eq!(copy(&mut session), "/home/mei/dotfiles");
+    session.press_all([First, Open, Down]);
+    assert_eq!(
+        copy(&mut session),
+        ".config/nix/pkgs/rex-explorer-float.patch:10",
+        "a removed line leads to the next line that still exists"
+    );
+}
+
+#[test]
+fn the_toast_leaves_after_a_while() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press(Copy);
+    let until = session.app.deadline(session.now()).expect("a deadline");
+    assert_eq!(until - session.start, Duration::from_millis(1800));
+    session.elapsed = until - session.start;
+    assert!(session.lines()[33].starts_with("  ↑↓ 選ぶ"));
+    assert_eq!(session.app.deadline(session.now()), None);
+}
+
+#[test]
+fn leave_goes_back_and_quits_only_on_the_overview() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press(Open);
+    assert_eq!(session.press(Leave), []);
+    assert!(session.lines()[2].contains("CHANGES"));
+    assert_eq!(
+        session.press(Back),
+        [],
+        "left does nothing on the first page"
+    );
+    assert_eq!(session.press(Leave), [Effect::Quit]);
+}
+
+#[test]
+fn a_refresh_keeps_the_same_thing_selected_at_the_same_height() {
+    let mut session = Session::open(World::new(), 100, 14);
+    session.press_all([Down; 12]);
+    session.press_all([Up; 4]);
+    let before = session.lines();
+    let new = file("a-new-file", ChangeKind::Modified, 1, 1);
+    session.world.overview.changes.insert(0, new);
+    session.refresh();
+    let after = session.lines();
+    assert!(after[6].starts_with('▎'), "{after:#?}");
+    assert_eq!(before[2..12], after[2..12], "nothing moves on the screen");
+}
+
+#[test]
+fn a_refresh_at_the_top_shows_a_new_first_row() {
+    let mut session = Session::open(World::new(), 100, 14);
+    let new = file("a-new-file", ChangeKind::Modified, 1, 1);
+    session.world.overview.changes.insert(0, new);
+    session.refresh();
+    let lines = session.lines();
+    assert_eq!(lines[2], "  CHANGES 7");
+    assert!(lines[4].starts_with("▎   M  .config/nix/pkgs/rex-explorer-float.patch"));
+}
+
+#[test]
+fn when_the_selected_thing_is_gone_the_nearest_row_takes_its_place() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Down; 2]);
+    session.world.overview.changes.remove(2);
+    session.refresh();
+    assert!(
+        session.selected().contains("float.lua"),
+        "the row that moved up"
+    );
+
+    session.press_all([Down; 2]);
+    assert!(session.selected().contains("git.lua"));
+    session.world.overview.changes.pop();
+    session.refresh();
+    assert!(
+        session.selected().contains("docs/rex.md"),
+        "the last row of the section"
+    );
+}
+
+#[test]
+fn a_path_that_is_deleted_and_untracked_is_two_things() {
+    let mut world = World::new();
+    world.overview.changes = vec![
+        file("same", ChangeKind::Deleted, 0, 4),
+        file("same", ChangeKind::Untracked, 4, 0),
+    ];
+    let mut session = Session::open(world, 100, 34);
+    session.press(Down);
+    assert!(session.selected().starts_with("+  same"));
+    session.refresh();
+    assert!(session.selected().starts_with("+  same"));
+}
+
+#[test]
+fn left_returns_to_the_row_it_came_from_also_after_rows_were_inserted_above() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([NextGroup, Down, Down, Open]);
+    session
+        .world
+        .overview
+        .changes
+        .insert(0, file("new", ChangeKind::Untracked, 1, 0));
+    session.refresh();
+    session.press(Back);
+    assert!(session.selected().contains("90c42bc"));
+}
+
+#[test]
+fn a_diff_line_stays_selected_when_lines_are_added_above_it() {
+    let mut session = Session::open(World::new(), 100, 30);
+    session.press_all([Open, Last]);
+    assert!(session.selected().contains("// of file"));
+    let added = line(LineKind::Added, 9, 9, "use std::fmt;");
+    session.world.patch.hunks[0].lines.insert(0, added);
+    for hunk in &mut session.world.patch.hunks {
+        for line in hunk.lines.iter_mut().skip(1) {
+            line.new += 1;
+        }
+    }
+    session.refresh();
+    assert!(session.selected().contains("// of file"));
+    assert!(
+        session.lines()[0].ends_with("+4 −1"),
+        "the header counts again"
+    );
+}
+
+#[test]
+fn a_history_follows_the_branch_that_is_checked_out() {
+    let mut session = Session::open(World::new(), 100, 30);
+    session.press_all([NextGroup, NextGroup, Up, Open]);
+    session.world.overview.head = Head::Detached {
+        short: "c710ad5".into(),
+    };
+    session.refresh();
+    assert_eq!(session.lines()[0], "  dotfiles › COMMITS  c710ad5");
+}
+
+#[test]
+fn a_page_that_loads_slowly_shows_after_60_ms() {
+    let mut session = Session::open(World::new(), 100, 34);
+    let overview = session.lines();
+    session.hold = true;
+    session.press(Open);
+    assert_eq!(session.lines(), overview, "the old page stays for a moment");
+    assert_eq!(
+        session.app.deadline(session.now()),
+        Some(session.start + Duration::from_millis(60))
+    );
+    session.elapsed = Duration::from_millis(60);
+    let lines = session.lines();
+    assert!(lines[0].starts_with("  dotfiles › .config/nix/pkgs/rex-explorer-float.patch"));
+    assert_eq!(lines[2], "    読み込み中…");
+    session.answer_held();
+    assert!(session.lines()[2].starts_with("    @@ 9"));
+}
+
+#[test]
+fn left_on_a_loading_page_goes_back_and_its_late_answer_is_dropped() {
+    let mut session = Session::open(World::new(), 100, 34);
+    let overview = session.lines();
+    session.hold = true;
+    session.press(Open);
+    let load = session.held[0].0;
+    assert!(session.app.wants(load));
+    session.press(Back);
+    assert!(!session.app.wants(load));
+    session.answer_held();
+    session.elapsed = Duration::from_secs(1);
+    assert_eq!(session.lines(), overview);
+}
+
+#[test]
+fn the_first_frames_are_quiet_until_the_overview_is_there() {
+    let world = World::new();
+    let mut session = Session::closed(world, 100, 34);
+    session.hold = true;
+    session.refresh();
+    assert_eq!(session.lines()[2], "");
+    session.elapsed = Duration::from_millis(60);
+    assert_eq!(session.lines()[2], "    読み込み中…");
+    session.answer_held();
+    assert_eq!(session.lines()[2], "  CHANGES 6");
+}
+
+fn failure() -> GitError {
+    GitError::Failed {
+        command: "status".into(),
+        message: "fatal: bad index\nfatal: \u{1b}[31mgiving up".into(),
+    }
+}
+
+#[test]
+fn a_page_that_never_loaded_shows_the_error_and_loads_on_the_next_refresh() {
+    let mut world = World::new();
+    world.failure = Some(failure());
+    let mut session = Session::open(world, 100, 34);
+    let lines = session.lines();
+    assert_eq!(lines[2], "    git status: fatal: bad index");
+    assert_eq!(lines[3], "    fatal: ␛[31mgiving up");
+    assert!(
+        lines[33].starts_with("  ↑↓ 選ぶ"),
+        "the error is not said twice"
+    );
+    session.world.failure = None;
+    session.refresh();
+    assert_eq!(session.lines()[2], "  CHANGES 6");
+    assert!(session.selected().contains("rex-explorer-float.patch"));
+}
+
+#[test]
+fn a_failed_commit_page_is_asked_again_although_a_commit_never_changes() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press(NextGroup);
+    session.world.failure = Some(failure());
+    session.press(Open);
+    assert_eq!(session.lines()[2], "    git status: fatal: bad index");
+    session.world.failure = None;
+    session.refresh();
+    assert!(session.lines()[2].contains("cut the needless work"));
+}
+
+#[test]
+fn a_failed_refresh_keeps_the_rows_and_explains_itself_until_one_works() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press(Down);
+    let before = session.lines();
+    session.world.failure = Some(failure());
+    session.press(Refresh);
+    let lines = session.lines();
+    assert_eq!(lines[..33], before[..33]);
+    assert_eq!(
+        lines[33],
+        "  git status: fatal: bad index fatal: ␛[31mgiving up"
+    );
+    assert_eq!(session.style_at("git status").fg, Some(Color::Indexed(1)));
+    session.elapsed = Duration::from_secs(60);
+    assert_eq!(session.lines()[33], lines[33], "it does not time out");
+    session.world.failure = None;
+    session.refresh();
+    assert_eq!(session.lines(), before);
+}
+
+#[test]
+fn refresh_says_when_it_is_done_and_not_before() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.hold = true;
+    session.press(Refresh);
+    assert!(session.lines()[33].starts_with("  ↑↓ 選ぶ"));
+    session.answer_held();
+    assert_eq!(session.lines()[33], "  読み直しました");
+    session.elapsed = Duration::from_secs(2);
+    session.refresh();
+    session.answer_held();
+    assert!(
+        session.lines()[33].starts_with("  ↑↓ 選ぶ"),
+        "the timer says nothing"
+    );
+}
+
+#[test]
+fn a_refresh_never_overlaps_another_but_r_is_not_lost() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.hold = true;
+    session.refresh();
+    assert_eq!(session.held.len(), 1);
+    session.press_all([Refresh, Refresh]);
+    session.refresh();
+    assert_eq!(session.held.len(), 1, "one refresh at a time");
+    session.answer_held();
+    assert_eq!(session.held.len(), 1, "r asked for something newer");
+    session.answer_held();
+    assert_eq!(session.lines()[33], "  読み直しました");
+    assert!(!session.app.is_refreshing());
+}
+
+#[test]
+fn a_refresh_ends_even_if_its_page_was_closed() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press(Open);
+    session.hold = true;
+    session.refresh();
+    assert_eq!(session.held.len(), 2, "the overview and the diff");
+    session.press(Back);
+    session.answer_held();
+    assert!(!session.app.is_refreshing());
+}
+
+#[test]
+fn a_refresh_reloads_only_pages_whose_answer_can_change() {
+    // The way to each page, and whether git may answer it differently the next time.
+    let ways: [(&[Action], bool); 7] = [
+        (&[Open], true),
+        (&[Down, Down, Down, Down, Down, Open], true),
+        (&[NextGroup, NextGroup, Up, Open], true),
+        (&[NextGroup, NextGroup, Down, Open], true),
+        (&[NextGroup, Open], false),
+        (&[NextGroup, Open, Open], false),
+        (
+            &[
+                NextGroup, NextGroup, Down, Down, Down, Open, NextGroup, Open,
+            ],
+            false,
+        ),
+    ];
+    for (way, can_change) in ways {
+        let mut session = Session::open(World::new(), 100, 34);
+        session.press_all(way.iter().copied());
+        session.hold = true;
+        session.refresh();
+        let asked = session.held.iter().map(|(_, query)| query);
+        let others = asked.filter(|query| **query != Query::Overview).count();
+        assert_eq!(others, usize::from(can_change), "{way:?}");
+    }
+}
+
+const EVERY_ACTION: [Action; 16] = [
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    First,
+    Last,
+    NextGroup,
+    PreviousGroup,
+    Open,
+    Back,
+    Leave,
+    Quit,
+    Copy,
+    Refresh,
+    Click { y: 4 },
+    Click { y: 90 },
+];
+
+/// The way from the overview to one page of each kind.
+const EVERY_PAGE: [&[Action]; 9] = [
+    &[],
+    &[Open],
+    &[NextGroup, Open],
+    &[NextGroup, Open, Open],
+    &[NextGroup, NextGroup, Up, Open],
+    &[NextGroup, NextGroup, Open],
+    &[NextGroup, NextGroup, Down, Open],
+    &[NextGroup, NextGroup, Down, Down, Down, Open],
+    &[NextGroup, NextGroup, Down, Down, Down, Open, Last, Open],
+];
+
+#[test]
+fn every_action_works_on_every_page_at_every_size() {
+    for (width, height) in [
+        (100, 30),
+        (20, 3),
+        (20, 10),
+        (100, 1),
+        (3, 5),
+        (1, 1),
+        (0, 0),
+    ] {
+        for way in EVERY_PAGE {
+            for first in EVERY_ACTION {
+                let mut session = Session::open(World::new(), width, height);
+                session.press_all(way.iter().copied());
+                session.draw();
+                session.press(first);
+                session.draw();
+                for second in EVERY_ACTION {
+                    session.press(second);
+                    session.draw();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn keys_that_only_move_or_copy_never_ask_git() {
+    let quiet = [
+        Up,
+        Down,
+        PageUp,
+        PageDown,
+        First,
+        Last,
+        NextGroup,
+        PreviousGroup,
+        Copy,
+        Back,
+    ];
+    for way in EVERY_PAGE {
+        let mut session = Session::open(World::new(), 100, 30);
+        session.press_all(way.iter().copied());
+        session.hold = true;
+        session.press_all(quiet);
+        assert!(session.held.is_empty(), "{way:?} asked {:?}", session.held);
+    }
+}
+
+#[test]
+fn a_smaller_window_keeps_the_selection_in_sight() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Down; 9]);
+    session.resize(40, 9);
+    assert!(session.selected().contains("5183bda"));
+    session.resize(20, 3);
+    assert_eq!(
+        session.selected(),
+        "…  5183bda    2h",
+        "one row is left for it"
+    );
+}
+
+#[test]
+fn japanese_names_keep_the_right_column_aligned() {
+    let mut world = World::new();
+    world.overview.changes = vec![
+        file("docs/広縁の使い方.md", ChangeKind::Modified, 1, 1),
+        file("ﾌﾟﾛｸﾞﾗﾑ/が\u{3099}👨‍👩‍👧.txt", ChangeKind::Modified, 2, 2),
+        file(&"長い名前".repeat(30), ChangeKind::Modified, 3, 3),
+        file("plain.md", ChangeKind::Modified, 4, 4),
+    ];
+    world.overview.recent[0].subject = "feat: 広縁で日本語の件名を".repeat(5);
+    let mut session = Session::open(world, 80, 40);
+    session.draw();
+    let buffer = session.terminal.backend().buffer();
+    let last_cell = |y: u16| (0..80).rev().find(|x| buffer[(*x, y)].symbol() != " ");
+    for y in (3..=6).chain(9..=16) {
+        assert_eq!(last_cell(y), Some(77), "line {y}");
+    }
+    for (y, digit) in (3..=6).zip(["1", "2", "3", "4"]) {
+        assert_eq!(buffer[(74, y)].symbol(), digit, "line {y}");
+        assert_eq!(buffer[(77, y)].symbol(), digit, "line {y}");
+    }
+    let lines = session.lines();
+    assert!(
+        lines[5].ends_with("長い名前長い名…   +3 −3"),
+        "cut between characters: {}",
+        lines[5]
+    );
+}
+
+#[test]
+fn a_narrow_window_cuts_the_left_side_first() {
+    let mut session = Session::open(World::new(), 30, 34);
+    let lines = session.lines();
+    assert_eq!(lines[3], "▎   M  .config/ni…  +235 −17");
+    assert_eq!(lines[11], "    ● [main]…  c710ad5   65m");
+}
+
+#[test]
+fn a_hostile_name_reaches_the_screen_as_visible_signs() {
+    let hostile = "a\u{1b}]52;c;ZXZpbA==\u{7}\u{9b}31m\n\u{202e}txt.exe";
+    let mut world = World::new();
+    world.overview.changes = vec![file(hostile, ChangeKind::Untracked, 1, 0)];
+    world.overview.branches[1].name = hostile.into();
+    world.overview.branches[1].subject = hostile.into();
+    world.overview.recent[0].subject = hostile.into();
+    world.patch.hunks[0].context = hostile.into();
+    world.patch.hunks[0].lines[0].text = hostile.into();
+    world.patch.notes = vec![hostile.into()];
+    let visible = "a␛]52;c;ZXZpbA==␇\u{fffd}31m␊\u{fffd}txt.exe";
+
+    let mut session = Session::open(world, 100, 34);
+    let mut screens = vec![session.lines()];
+    session.press(Copy);
+    screens.push(session.lines());
+    assert!(
+        screens[1][33].contains(visible),
+        "the toast: {:?}",
+        screens[1][33]
+    );
+    session.press(Open);
+    screens.push(session.lines());
+    assert!(
+        screens[2][0].contains(visible),
+        "the header: {:?}",
+        screens[2][0]
+    );
+    assert!(
+        screens[2][2].contains(visible),
+        "the note: {:?}",
+        screens[2][2]
+    );
+    for line in screens.iter().flatten() {
+        let raw = line.chars().find(|c| c.is_control() || *c == '\u{202e}');
+        assert_eq!(raw, None, "{line:?}");
+    }
+}
+
+#[test]
+fn a_repository_without_a_commit_keeps_its_four_headings() {
+    let world = World {
+        overview: Overview {
+            head: Head::Branch {
+                name: "main".into(),
+                upstream: None,
+            },
+            changes: vec![],
+            commit_total: 0,
+            recent: vec![],
+            branches: vec![],
+            worktrees: vec![Worktree {
+                path: "/srv/new".into(),
+                branch: Some("main".into()),
+                current: true,
+                state: WorktreeState::Ready {
+                    changes: 0,
+                    divergence: None,
+                    time: None,
+                },
+            }],
+        },
+        ..World::new()
+    };
+    let mut session = Session::open(world, 60, 14);
+    assert_screen(
+        session.lines()[..11].to_vec(),
+        screen(
+            60,
+            "
+  dotfiles  main   0 files  +0 −0
+───
+  CHANGES 0
+
+  COMMITS 0
+
+  BRANCHES 0
+
+  WORKTREES 1
+▎   ● main  /srv/new ‖ clean
+",
+        )
+        .into_iter()
+        .chain([String::new()])
+        .collect(),
+    );
+}
+
+#[test]
+fn a_branch_without_a_base_shows_its_commits_and_no_standing() {
+    let mut world = World::new();
+    for branch in &mut world.overview.branches {
+        branch.standing = Standing::NoBase;
+    }
+    let mut session = Session::open(world, 100, 34);
+    let merged = session.lines()[23].clone();
+    assert!(
+        merged.ends_with("9 months") && !merged.contains("merged"),
+        "{merged}"
+    );
+    session.press_all([NextGroup, NextGroup, Open]);
+    let lines = session.lines();
+    assert_eq!(lines[0], "  dotfiles › BRANCH  main");
+    assert_eq!(lines[2], "  COMMITS 2");
+}
+
+#[test]
+fn a_patch_without_lines_says_what_it_is() {
+    let mut world = World::new();
+    world.patch = Patch {
+        notes: vec!["old mode 100644".into(), "new mode 100755".into()],
+        ..Patch::default()
+    };
+    let mut session = Session::open(world, 100, 34);
+    session.press(Open);
+    let lines = session.lines();
+    assert_eq!(lines[2], "    old mode 100644");
+    assert_eq!(lines[3], "    new mode 100755");
+    assert!(
+        lines[0].ends_with("+235 −17"),
+        "the counts of the row it came from"
+    );
+}
+
+#[test]
+fn a_diff_whose_changes_were_committed_becomes_empty() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press(Open);
+    session.world.patch = Patch::default();
+    session.refresh();
+    let lines = session.lines();
+    assert!(
+        lines[0].ends_with("rex-explorer-float.patch   +0 −0"),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(lines[2], "    差分はありません");
+    assert_eq!(lines[3], "");
+}
+
+#[test]
+fn a_patch_that_was_cut_off_says_so_at_its_end() {
+    let mut world = World::new();
+    world.patch.truncated = true;
+    let mut session = Session::open(world, 100, 34);
+    session.press(Open);
+    let lines = session.lines();
+    assert!(
+        lines[0].ends_with("+235 −17"),
+        "its own lines are not all of them"
+    );
+    assert_eq!(lines[13], "    長い差分のため、ここから先は省いています");
+}
+
+#[test]
+fn line_numbers_get_the_width_they_need() {
+    let mut world = World::new();
+    world.patch.hunks[1].lines[2].new = 123_456;
+    let mut session = Session::open(world, 100, 34);
+    session.press(Open);
+    let lines = session.lines();
+    assert_eq!(lines[3], "▎      9   fn paint() {");
+    assert_eq!(lines[11], "  123456 + // of file");
+}
+
+#[test]
+fn a_worktree_that_cannot_be_read_says_why() {
+    let mut world = World::new();
+    world.overview.worktrees[1].state = WorktreeState::Missing;
+    world.overview.worktrees[2].state = WorktreeState::Failed("fatal: bad object HEAD".into());
+    world.overview.worktrees[2].branch = None;
+    let mut session = Session::open(world, 100, 34);
+    let lines = session.lines();
+    assert!(lines[30].ends_with("  missing"), "{lines:#?}");
+    assert!(
+        lines[31].starts_with("      detached  ~/dotfiles/.bonsai/i13"),
+        "{lines:#?}"
+    );
+    assert!(
+        lines[31].ends_with("  fatal: bad object HEAD"),
+        "{lines:#?}"
+    );
+}
+
+#[test]
+fn a_file_without_line_counts_says_what_it_is() {
+    let mut world = World::new();
+    let churns = [
+        (Churn::Binary, "binary"),
+        (Churn::Large { bytes: 31_400_000 }, "31.4 MB"),
+        (Churn::NestedRepository, "repository"),
+        (
+            Churn::Unreadable("Permission denied".into()),
+            "Permission denied",
+        ),
+    ];
+    for (file, (churn, _)) in world.overview.changes.iter_mut().zip(&churns) {
+        file.churn = churn.clone();
+    }
+    world.overview.changes[2].path = RepoPath::new("vendor/other/");
+    let mut session = Session::open(world, 100, 34);
+    let lines = session.lines();
+    for (line, (_, text)) in lines[3..].iter().zip(&churns) {
+        assert!(line.ends_with(&format!("  {text}")), "{line}");
+    }
+    assert_eq!(
+        session.style_at("other/").fg,
+        Some(Color::Reset),
+        "its name is not dimmed like a directory"
+    );
+    session.press_all([Down, Down, Open]);
+    assert_eq!(
+        session.lines()[33],
+        "  別のリポジトリーなので差分はありません"
+    );
+}
+
+#[test]
+fn a_long_commit_message_can_be_read_from_its_start() {
+    let mut world = World::new();
+    world.message = (1..=60).map(|n| format!("line {n}\n")).collect();
+    let mut session = Session::open(world, 100, 14);
+    session.press_all([NextGroup, Open]);
+    assert!(
+        session.selected().contains("float.lua"),
+        "it opens like the mock"
+    );
+    session.press(Up);
+    let one_up = session.lines();
+    session.press_all([Up; 80]);
+    assert!(session.lines()[2].contains("cut the needless work"));
+    session.press_all([Down; 5]);
+    assert_eq!(session.lines()[2], "    line 4");
+    session.press_all([PageDown; 7]);
+    session.press_all([PageUp; 9]);
+    assert!(session.lines()[2].contains("cut the needless work"));
+    session.press(First);
+    assert!(session.selected().contains("float.lua"));
+    session.press(Up);
+    assert_eq!(session.lines(), one_up);
+}
+
+#[test]
+fn a_page_without_anything_to_select_scrolls() {
+    let mut world = World::new();
+    world.message = (1..=60).map(|n| format!("line {n}\n")).collect();
+    world.files = vec![];
+    let mut session = Session::open(world, 100, 14);
+    session.press_all([NextGroup, Open]);
+    assert!(session.lines()[2].contains("cut the needless work"));
+    session.press_all([Down, Down]);
+    assert_eq!(session.lines()[2], "    line 1");
+    session.press(Last);
+    assert!(session.lines()[11].contains("FILES 0"));
+    session.press(First);
+    assert!(session.lines()[2].contains("cut the needless work"));
+}
+
+fn load_of(effects: &[Effect]) -> LoadId {
+    match effects {
+        [Effect::Load { load, .. }] => *load,
+        other => panic!("one load expected: {other:?}"),
+    }
+}
+
+#[test]
+fn a_patch_gets_its_colors_later_and_keeps_them_while_the_file_changes() {
+    let mut session = Session::open(World::new(), 100, 34);
+    let load = load_of(&session.app.apply(Open, session.now()));
+    let answer = Answer::Diff(session.world.patch.clone());
+    session.app.receive(load, Ok(answer), session.now());
+    assert_eq!(session.style_at("fn paint()").fg, Some(Color::Reset));
+
+    let keyword: SyntaxSpans = vec![(0..2, Syntax::Keyword)];
+    let comment: SyntaxSpans = vec![(0..6, Syntax::Comment)];
+    session.app.highlight(load, 0, vec![keyword]);
+    session.app.highlight(load, 5, vec![comment]);
+    assert_eq!(session.style_at("fn paint()").fg, Some(Color::Indexed(5)));
+    assert_eq!(session.style_at("paint() {").fg, Some(Color::Reset));
+    assert_eq!(session.style_at("// end").fg, Some(Color::Indexed(8)));
+    assert_eq!(
+        session.style_at("// of file").fg,
+        Some(Color::Reset),
+        "not colored yet"
+    );
+
+    let new = line(LineKind::Added, 9, 9, "use std::fmt;");
+    session.world.patch.hunks[0].lines.insert(0, new);
+    session.refresh();
+    assert_eq!(session.style_at("fn paint()").fg, Some(Color::Indexed(5)));
+    assert_eq!(session.style_at("use std").fg, Some(Color::Reset));
+    session
+        .app
+        .highlight(load, 0, vec![vec![(0..3, Syntax::Keyword)]]);
+    assert_eq!(
+        session.style_at("use std").fg,
+        Some(Color::Reset),
+        "colors of the old patch are late"
+    );
+}
+
+#[test]
+fn an_unchanged_patch_keeps_taking_the_colors_of_its_first_load() {
+    let mut session = Session::open(World::new(), 100, 34);
+    let load = load_of(&session.app.apply(Open, session.now()));
+    let answer = Answer::Diff(session.world.patch.clone());
+    session.app.receive(load, Ok(answer), session.now());
+    session.refresh();
+    assert!(session.app.wants(load));
+    session
+        .app
+        .highlight(load, 0, vec![vec![(0..2, Syntax::Keyword)]]);
+    assert_eq!(session.style_at("fn paint()").fg, Some(Color::Indexed(5)));
+}
+
+#[test]
+fn a_reload_of_a_diff_names_the_patch_it_shows() {
+    let mut session = Session::open(World::new(), 100, 34);
+    let opened = session.app.apply(Open, session.now());
+    assert!(matches!(&opened[..], [Effect::Load { shown: None, .. }]));
+    let answer = Answer::Diff(session.world.patch.clone());
+    session
+        .app
+        .receive(load_of(&opened), Ok(answer), session.now());
+    let effects = session.app.refresh();
+    let shown = effects.iter().find_map(|effect| match effect {
+        Effect::Load { shown, .. } => shown.as_deref(),
+        _ => None,
+    });
+    assert_eq!(shown, Some(&session.world.patch));
+}
+
+#[test]
+fn changed_lines_and_words_have_their_backgrounds() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press(Open);
+    let theme = Session::theme();
+    let removed = theme.row(Some(Tint::Removed), false).bg;
+    let added = theme.row(Some(Tint::Added), false).bg;
+    assert_eq!(session.style_at("let width = 80").bg, removed);
+    assert_eq!(
+        session.style_at("80;").bg,
+        theme.changed_words(Tint::Removed).bg
+    );
+    assert_eq!(
+        session.style_at("120;").bg,
+        theme.changed_words(Tint::Added).bg
+    );
+    assert_eq!(session.style_at(";").bg, removed);
+
+    let selection = theme.row(None, true).bg;
+    assert_eq!(session.style_at("fn paint()").bg, selection);
+    assert_eq!(session.style_at("9   fn").fg, Some(Color::Indexed(8)));
+    session.press_all([Down, Down]);
+    assert_eq!(session.style_at("▎").bg, selection);
+    assert_eq!(session.style_at("▎").fg, Some(Color::Indexed(1)));
+    let number = session.style_at("10 +");
+    assert_eq!(number.bg, selection, "the number shows the selection");
+    assert_eq!(number.fg, Some(Color::Reset), "and is not dimmed");
+    let code = session.style_at("let width = 120");
+    assert_eq!(code.bg, added, "the line keeps its tint");
+}
+
+#[test]
+fn one_of_something_is_not_written_as_many() {
+    let mut world = World::new();
+    world.overview.changes.truncate(1);
+    world.overview.recent.truncate(1);
+    world.overview.commit_total = 1;
+    let mut session = Session::open(world, 100, 34);
+    let lines = session.lines();
+    assert!(lines[0].contains("   1 file  "), "{}", lines[0]);
+    assert_eq!(lines[7], "      all 1 commit ›");
+}
