@@ -1,0 +1,530 @@
+//! hiroen as a user meets it: the real program in a terminal, on a real repository.
+
+mod pty;
+
+use std::{
+    collections::BTreeMap,
+    ffi::{OsStr, OsString},
+    fs,
+    net::TcpListener,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+use pty::{Terminal, key};
+use tempfile::TempDir;
+
+/// A repository with something under every heading, and a `git` that writes down how it is started.
+struct Fixture {
+    _directory: TempDir,
+    repository: PathBuf,
+    shims: PathBuf,
+    log: PathBuf,
+    remote: TcpListener,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let directory = TempDir::new().expect("a temporary directory");
+        let root = directory.path().canonicalize().expect("its real path");
+        let repository = root.join("旅館");
+        let shims = root.join("bin");
+        let log = root.join("git.log");
+        fs::create_dir_all(&repository).expect("mkdir");
+        fs::create_dir_all(&shims).expect("mkdir");
+        fs::write(&log, "").expect("the log");
+        let real = which_git();
+        let shim = shims.join("git");
+        fs::write(
+            &shim,
+            format!(
+                // One write for a line, because hiroen starts several at the same time.
+                "#!/bin/sh\nline=$(printf '%s\\037' \"$@\")\nprintf '%s\\n' \"$line\" >> '{log}'\nexec '{real}' \"$@\"\n",
+                log = log.display(),
+                real = real.display(),
+            ),
+        )
+        .expect("the shim");
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let remote = TcpListener::bind("127.0.0.1:0").expect("a port");
+        remote.set_nonblocking(true).expect("nonblocking");
+        let fixture = Self {
+            _directory: directory,
+            repository,
+            shims,
+            log,
+            remote,
+        };
+        fixture.fill();
+        fixture
+    }
+
+    fn fill(&self) {
+        self.git(&["init", "--quiet", "--initial-branch=main"]);
+        for number in 1..=60 {
+            self.write("src/lib.rs", &source(number));
+            self.commit(&format!("feat: step {number}"));
+        }
+        self.write("縁側/障子.txt", "一\n二\n三\n");
+        self.commit("feat: 広縁に椅子を二つ置く");
+        self.git(&["branch", "merged-work"]);
+        self.git(&["switch", "--quiet", "--create", "side-work"]);
+        self.write("side.md", "# side\n");
+        self.commit("docs: only on the side branch");
+        self.git(&["switch", "--quiet", "main"]);
+        let worktree = self.repository.with_file_name("other-tree");
+        self.git(&[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "tree-work",
+            worktree.to_str().expect("UTF-8"),
+        ]);
+        // On the server's side, for a program that would ask it.
+        let port = self.remote.local_addr().expect("the port").port();
+        self.git(&[
+            "remote",
+            "add",
+            "origin",
+            &format!("http://127.0.0.1:{port}/x.git"),
+        ]);
+        self.git(&["config", "core.untrackedCache", "true"]);
+
+        self.write("src/lib.rs", &source(61));
+        self.write("縁側/障子.txt", "一\n二と半分\n三\n");
+        self.write("staged.txt", "staged\n");
+        self.git(&["add", "staged.txt"]);
+        self.write("新しい部屋.txt", "ひとつ\nふたつ\n");
+        // The same bytes with a new time: a git that may write now refreshes .git/index.
+        let unchanged = self.repository.join("same.txt");
+        let later = std::time::SystemTime::now() - Duration::from_secs(1000);
+        fs::File::options()
+            .write(true)
+            .open(&unchanged)
+            .and_then(|file| file.set_modified(later))
+            .expect("a new time");
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let path = self.repository.join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, content).expect("write");
+    }
+
+    fn commit(&self, subject: &str) {
+        self.write("same.txt", "same\n");
+        self.git(&["add", "--all"]);
+        self.git(&["commit", "--quiet", "--message", subject]);
+    }
+
+    /// The real git, past the shim, as the person who works in the repository.
+    fn git(&self, arguments: &[&str]) {
+        let output = Command::new(which_git())
+            .current_dir(&self.repository)
+            .envs(isolation())
+            .args(arguments)
+            .output()
+            .expect("git starts");
+        assert!(
+            output.status.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn open(&self) -> Terminal {
+        let mut path = OsString::from(&self.shims);
+        path.push(":");
+        path.push(std::env::var_os("PATH").expect("PATH"));
+        let mut environment: Vec<(&str, &OsStr)> = vec![("PATH", &path)];
+        let isolation = isolation();
+        environment.extend(
+            isolation
+                .iter()
+                .map(|(name, value)| (*name, value.as_os_str())),
+        );
+        let mut terminal = Terminal::open(&self.repository, &environment);
+        terminal.wait_for("WORKTREES");
+        terminal.wait_for("other-tree");
+        terminal
+    }
+
+    /// The subcommand of every git started so far.
+    fn started(&self) -> Vec<String> {
+        fs::read_to_string(&self.log)
+            .expect("the log")
+            .lines()
+            .map(|line| subcommand(&line.split('\u{1f}').collect::<Vec<_>>()))
+            .collect()
+    }
+
+    /// Every file of the repository and its other worktree, `.git` included, byte for byte.
+    fn snapshot(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        read_tree(&self.repository, &mut files);
+        read_tree(&self.repository.with_file_name("other-tree"), &mut files);
+        files
+    }
+
+    fn was_called_over_the_network(&self) -> bool {
+        self.remote.accept().is_ok()
+    }
+}
+
+fn source(number: u32) -> String {
+    (1..=40)
+        .map(|line| match line {
+            20 => format!("    let step = {number};\n"),
+            _ => format!("// line {line}\n"),
+        })
+        .collect()
+}
+
+fn isolation() -> Vec<(&'static str, OsString)> {
+    [
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_AUTHOR_NAME", "mei"),
+        ("GIT_AUTHOR_EMAIL", "mei@example.com"),
+        ("GIT_COMMITTER_NAME", "mei"),
+        ("GIT_COMMITTER_EMAIL", "mei@example.com"),
+    ]
+    .map(|(name, value)| (name, value.into()))
+    .into()
+}
+
+fn which_git() -> PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|directory| directory.join("git"))
+        .find(|path| path.is_file())
+        .expect("git on PATH")
+}
+
+/// The first argument that is neither an option nor the value of `-C` or `-c`.
+fn subcommand(arguments: &[&str]) -> String {
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        match *argument {
+            "-C" | "-c" => {
+                rest.next();
+            }
+            option if option.starts_with('-') => {}
+            name => return name.to_owned(),
+        }
+    }
+    arguments.join(" ")
+}
+
+fn read_tree(directory: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+    for entry in fs::read_dir(directory).expect("readdir") {
+        let entry = entry.expect("an entry");
+        let path = entry.path();
+        if entry.file_type().expect("its type").is_dir() {
+            files.insert(path.clone(), Vec::new());
+            read_tree(&path, files);
+        } else {
+            files.insert(path.clone(), fs::read(&path).expect("read"));
+        }
+    }
+}
+
+/// Every key hiroen knows except the ones that open, go back or leave.
+const KEYS_THAT_STAY: [&str; 14] = [
+    key::DOWN,
+    key::DOWN,
+    key::UP,
+    key::TAB,
+    key::BACK_TAB,
+    key::PAGE_DOWN,
+    key::PAGE_UP,
+    "j",
+    "k",
+    " ",
+    "G",
+    "g",
+    "y",
+    "r",
+];
+
+fn press_all(terminal: &mut Terminal) {
+    for key in KEYS_THAT_STAY {
+        terminal.press(key);
+        terminal.settle(Duration::from_millis(15));
+    }
+    terminal.wait_for("読み直しました");
+    // Back to where the page opened.
+    terminal.press("g");
+    terminal.settle(Duration::from_millis(15));
+}
+
+/// Moves to the row that contains `text`.
+fn select(terminal: &mut Terminal, text: &str) {
+    terminal.press("g");
+    terminal.settle(Duration::from_millis(30));
+    for _ in 0..200 {
+        if terminal.selected().contains(text) {
+            return;
+        }
+        terminal.press(key::DOWN);
+        terminal.settle(Duration::from_millis(10));
+    }
+    panic!("no row with {text}:\n{}", terminal.text());
+}
+
+#[test]
+fn every_key_on_every_page_leaves_the_repository_as_it_was() {
+    let fixture = Fixture::new();
+    let before = fixture.snapshot();
+
+    let mut terminal = fixture.open();
+    press_all(&mut terminal);
+
+    // Changes: a tracked file, a staged one and a new one.
+    for (row, shown) in [
+        ("lib.rs", "let step = 61"),
+        ("staged.txt", "staged"),
+        ("新しい部屋", "ふたつ"),
+    ] {
+        select(&mut terminal, row);
+        terminal.press(key::RIGHT);
+        terminal.wait_for(shown);
+        press_all(&mut terminal);
+        terminal.press(key::LEFT);
+        terminal.wait_for("WORKTREES");
+    }
+
+    // A commit, then a diff in it.
+    select(&mut terminal, "広縁に椅子");
+    terminal.press("\r");
+    terminal.wait_for("FILES");
+    press_all(&mut terminal);
+    terminal.press("l");
+    terminal.wait_for("三");
+    press_all(&mut terminal);
+    terminal.press("h");
+    terminal.wait_for("FILES");
+    terminal.press(key::ESCAPE);
+    terminal.wait_for("WORKTREES");
+
+    // The whole history.
+    select(&mut terminal, "all 61 commits");
+    terminal.press(key::RIGHT);
+    terminal.wait_until("the history", |screen| screen.contains("step 40"));
+    press_all(&mut terminal);
+    terminal.press(key::LEFT);
+    terminal.wait_for("WORKTREES");
+
+    // Branches: diverged with a diff, merged, and the base.
+    select(&mut terminal, "side-work  docs");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("COMMITS ONLY HERE");
+    press_all(&mut terminal);
+    select(&mut terminal, "side.md");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("# side");
+    press_all(&mut terminal);
+    terminal.press(key::LEFT);
+    terminal.wait_for("COMMITS ONLY HERE");
+    terminal.press(key::LEFT);
+    terminal.wait_for("WORKTREES");
+    select(&mut terminal, "merged-work  feat");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("ALREADY IN MAIN");
+    press_all(&mut terminal);
+    terminal.press(key::LEFT);
+    terminal.wait_for("WORKTREES");
+
+    // Worktrees open nothing yet.
+    select(&mut terminal, "other-tree");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("第 2 版");
+
+    // Past at least one refresh that nobody asked for.
+    terminal.settle(Duration::from_millis(5500));
+    terminal.press("q");
+    assert!(terminal.wait_for_exit().success());
+
+    let after = fixture.snapshot();
+    let changed: Vec<_> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|path| before.get(*path) != after.get(*path))
+        .collect();
+    assert!(changed.is_empty(), "changed: {changed:?}");
+    assert!(!fixture.was_called_over_the_network());
+
+    // Reads only, by name. A new kind of read has to be added here on purpose.
+    let known = [
+        "--version",
+        "version",
+        "rev-parse",
+        "status",
+        "diff",
+        "for-each-ref",
+        "worktree",
+        "log",
+        "rev-list",
+        "merge-base",
+        "show",
+        "hash-object",
+        "cat-file",
+        "diff-tree",
+        "symbolic-ref",
+    ];
+    for name in fixture.started() {
+        assert!(known.contains(&name.as_str()), "unexpected: git {name}");
+    }
+}
+
+#[test]
+fn an_ordinary_git_status_would_have_changed_the_fixture() {
+    let fixture = Fixture::new();
+    let before = fixture.snapshot();
+    fixture.git(&["status"]);
+    assert_ne!(before, fixture.snapshot(), "the fixture provokes no write");
+}
+
+#[test]
+fn a_key_starts_git_only_to_open_a_page() {
+    let fixture = Fixture::new();
+    let mut terminal = fixture.open();
+    // The next refresh is at least five seconds away from this one.
+    terminal.press("r");
+    terminal.wait_for("読み直しました");
+    let before = fixture.started().len();
+
+    for key in [
+        key::DOWN,
+        key::UP,
+        key::TAB,
+        key::BACK_TAB,
+        key::PAGE_DOWN,
+        key::PAGE_UP,
+        "G",
+        "g",
+        "y",
+        "j",
+        "k",
+        " ",
+        "x",
+    ] {
+        for _ in 0..5 {
+            terminal.press(key);
+        }
+    }
+    terminal.press("g");
+    terminal.settle(Duration::from_millis(300));
+    assert_eq!(fixture.started()[before..], [] as [String; 0]);
+
+    terminal.press(key::RIGHT);
+    terminal.wait_for("@@");
+    terminal.press(key::LEFT);
+    terminal.wait_for("WORKTREES");
+    terminal.settle(Duration::from_millis(100));
+    // The patch, and whether there is a commit to compare with.
+    let mut started = fixture.started().split_off(before);
+    started.sort();
+    assert_eq!(started, ["diff", "for-each-ref"]);
+}
+
+#[test]
+fn left_returns_to_the_row_that_was_opened() {
+    let fixture = Fixture::new();
+    let mut terminal = fixture.open();
+    let headings: Vec<_> = ["CHANGES", "COMMITS", "BRANCHES", "WORKTREES"]
+        .map(|heading| terminal.text().find(heading).expect(heading))
+        .into();
+    assert!(headings.is_sorted(), "{headings:?}");
+
+    for (row, inside) in [
+        ("新しい部屋", "ふたつ"),
+        ("feat: step 58", "FILES"),
+        ("side-work  docs", "COMMITS ONLY HERE"),
+    ] {
+        select(&mut terminal, row);
+        let selected = terminal.selected();
+        terminal.press(key::RIGHT);
+        terminal.wait_for(inside);
+        terminal.press(key::LEFT);
+        terminal.wait_for("WORKTREES");
+        assert_eq!(terminal.selected(), selected);
+    }
+}
+
+#[test]
+fn japanese_names_keep_the_right_column_in_line() {
+    let fixture = Fixture::new();
+    let terminal = fixture.open();
+    let changes = ["lib.rs", "staged.txt", "障子.txt", "新しい部屋"]
+        .map(|row| terminal.last_filled_column(row));
+    assert_eq!(changes, [changes[0]; 4]);
+    let commits = ["広縁に椅子", "feat: step 60"].map(|row| terminal.last_filled_column(row));
+    assert_eq!(commits, [changes[0]; 2]);
+}
+
+#[test]
+fn y_hands_the_path_to_the_terminal() {
+    let fixture = Fixture::new();
+    let mut terminal = fixture.open();
+    select(&mut terminal, "staged.txt");
+    terminal.press("y");
+    terminal.wait_for("コピー: staged.txt");
+    let written = String::from_utf8_lossy(&terminal.written).into_owned();
+    // base64 of "staged.txt"
+    assert!(written.contains("\x1b]52;c;c3RhZ2VkLnR4dA=="));
+}
+
+#[test]
+fn outside_a_repository_it_says_why_and_ends() {
+    let directory = TempDir::new().expect("a temporary directory");
+    let isolation = isolation();
+    let environment: Vec<_> = isolation
+        .iter()
+        .map(|(name, value)| (*name, value.as_os_str()))
+        .collect();
+    let mut terminal = Terminal::open(directory.path(), &environment);
+    let status = terminal.wait_for_exit();
+    terminal.settle(Duration::from_millis(100));
+    assert_eq!(status.exit_code(), 1);
+    assert!(
+        terminal.text().contains("not a git repository"),
+        "{}",
+        terminal.text()
+    );
+    assert!(
+        !terminal.written.windows(8).any(|w| w == b"\x1b[?1049h"),
+        "it touched the screen"
+    );
+}
+
+#[test]
+fn a_failing_git_shows_on_the_screen_until_it_works_again() {
+    let fixture = Fixture::new();
+    let mut terminal = fixture.open();
+    let head = fixture.repository.join(".git/HEAD");
+    let hidden = fixture.repository.join(".git/HEAD.hidden");
+    fs::rename(&head, &hidden).expect("hide HEAD");
+    terminal.press("r");
+    terminal.wait_for("not a git repository");
+    assert!(
+        terminal.text().contains("CHANGES"),
+        "the last state is gone"
+    );
+    fs::rename(&hidden, &head).expect("restore HEAD");
+    terminal.press("r");
+    terminal.wait_until("the error to go", |screen| {
+        !screen.contains("not a git repository")
+    });
+}
+
+#[test]
+fn it_ends_when_its_terminal_goes_away() {
+    let fixture = Fixture::new();
+    let mut terminal = fixture.open();
+    terminal.hang_up();
+    terminal.wait_for_exit();
+}
