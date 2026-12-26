@@ -590,6 +590,8 @@ dependencies = [
  "nix 0.32.0",
  "portable-pty",
  "ratatui",
+ "rustix",
+ "signal-hook",
  "similar",
  "syntect",
  "tempfile",

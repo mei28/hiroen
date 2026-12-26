@@ -1,1 +1,105 @@
-fn main() {}
+use std::{
+    env,
+    error::Error,
+    ffi::OsString,
+    fs::File,
+    io::{self, IsTerminal, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
+
+use hiroen::{
+    git::Repository,
+    run::{Setup, run},
+    terminal::Screen,
+    text,
+};
+
+const HELP: &str = "\
+git リポジトリーの状態を見るだけの端末の道具。リポジトリーには何も書かない。
+
+使い方: hiroen [DIR]
+
+  DIR            見たいリポジトリーの中のフォルダー（省くと今いるフォルダー）
+  -h, --help     この説明を出す
+  -V, --version  版を出す
+";
+
+enum Command {
+    Show(PathBuf),
+    Help,
+    Version,
+}
+
+fn main() -> ExitCode {
+    let result = match parse(env::args_os().skip(1)) {
+        Ok(Command::Help) => io::stdout().write_all(HELP.as_bytes()).map_err(Into::into),
+        Ok(Command::Version) => {
+            writeln!(io::stdout(), "hiroen {}", env!("CARGO_PKG_VERSION")).map_err(Into::into)
+        }
+        Ok(Command::Show(directory)) => show(directory),
+        Err(message) => {
+            report(&format!("{message}\n\n{HELP}"));
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            report(&error.to_string());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Unlike eprintln, this does not panic when the terminal, and stderr with it, is gone. The
+/// message can quote what git printed, so it is cleaned like everything else from git.
+fn report(message: &str) {
+    let lines: Vec<String> = message.lines().map(text::clean).collect();
+    let _ = writeln!(io::stderr(), "hiroen: {}", lines.join("\n"));
+}
+
+fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, String> {
+    let mut directory = None;
+    for argument in arguments {
+        match argument.to_str() {
+            Some("-h" | "--help") => return Ok(Command::Help),
+            Some("-V" | "--version") => return Ok(Command::Version),
+            Some(option) if option.starts_with('-') => {
+                return Err(format!("知らないオプションです: {option}"));
+            }
+            _ if directory.is_some() => {
+                let extra = argument.to_string_lossy();
+                return Err(format!("フォルダーは 1 つだけ指定できます: {extra}"));
+            }
+            _ => directory = Some(PathBuf::from(argument)),
+        }
+    }
+    Ok(Command::Show(directory.unwrap_or_else(|| ".".into())))
+}
+
+fn show(directory: PathBuf) -> Result<(), Box<dyn Error>> {
+    if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        return Err("端末の中で起動してください".into());
+    }
+    let repository = Repository::discover(&directory)?;
+    let top_level = repository.top_level();
+    let name = top_level.file_name().unwrap_or(top_level.as_os_str());
+    let setup = Setup {
+        repository: name.to_string_lossy().into_owned(),
+        home: env::var_os("HOME").map(PathBuf::from),
+        shows_rgb: shows_rgb(),
+    };
+    let tty = File::options().read(true).write(true).open("/dev/tty")?;
+    let screen = Screen::enter(tty)?;
+    screen.restore_on_panic()?;
+    run(screen, setup, move |query| repository.answer(query))?;
+    Ok(())
+}
+
+/// The terminal shows RGB, and crossterm will write it: it writes no color under NO_COLOR.
+fn shows_rgb() -> bool {
+    let is_set = |name| env::var_os(name).is_some_and(|value| !value.is_empty());
+    let depth = env::var("COLORTERM");
+    matches!(depth.as_deref(), Ok("truecolor" | "24bit")) && !is_set("NO_COLOR")
+}
