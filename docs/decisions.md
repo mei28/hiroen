@@ -28,7 +28,7 @@ follows the user's configuration, clean filters included, so hiroen shows what `
 
 ## A refresh reads history only when a ref moved
 
-CPU time (user + system) of one refresh, median of 12 runs:
+CPU time (user + system) of the reads of one refresh, median of 12 runs, one right after the other:
 
 | Reads | dotfiles | ketcher |
 |---|---|---|
@@ -40,6 +40,10 @@ second group runs only when HEAD or another ref differs from the last refresh.
 
 The wait before the next refresh is the larger of 5 seconds and 100 times the CPU time of the last
 one. On ketcher that is about 25 seconds.
+
+In the running program git rests between two refreshes and then needs about three times the CPU time (see
+[What it costs](#what-it-costs)). There one refresh of the overview on dotfiles took 99 to 102 ms on
+2026-12-27, so the wait is about 10 seconds and not 5.
 
 ## Only a closed list of reads can reach git
 
@@ -182,11 +186,12 @@ the frame. The load average was 4 to 6 from other programs.
 | `→` on the first change | 7.8 ms | 7.2 ms | 9.0 ms |
 | `→` on the first commit | 8.1 ms | 8.0 ms | 54.5 ms |
 | `←` | 0.2 ms | 0.2 ms | 7.9 ms |
-| `↓` held at 60 keys a second, last key to screen (5 runs) | 0.2 ms | 0.2 ms | 0.3 ms |
+| `↓` held at 60 keys a second, last key to screen (5 runs) | 0.7 ms | 0.6 ms | 1.2 ms |
 
 Opening waits for git: one round to find the repository and one for the overview. The largest value
 came in the first bench after a build. A second bench had a median of 25.9 ms and a largest value of
-115 ms.
+115 ms. The row for the held `↓` was measured again on 2026-12-27, after the bench was corrected to read
+the frames as they arrive.
 
 Left open for 60 seconds, three copies on dotfiles used 0.91%, 0.91% and 0.90% of one core each, git
 included and without what starting costs. A script that counted the starts of git added a shell to each,

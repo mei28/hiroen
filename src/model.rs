@@ -96,7 +96,7 @@ pub struct Commit {
     pub sha: Sha,
     /// The abbreviation git chose, unique in this repository.
     pub short: String,
-    /// Kept for the history graph planned for version 2; more than one marks a merge.
+    /// Kept for the history graph that is planned; more than one marks a merge.
     pub parents: Vec<Sha>,
     pub author: String,
     pub time: Timestamp,
