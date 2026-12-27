@@ -70,10 +70,10 @@ pub struct Item {
 /// What a row stands for. Two answers to the same query give the same thing the same id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowId {
-    /// One path can be both deleted in the index and untracked on disk.
+    /// One path can be in two lists, such as deleted in the index and untracked on disk.
     File {
         path: RepoPath,
-        untracked: bool,
+        list: FileList,
     },
     Commit(Sha),
     AllCommits,
@@ -85,6 +85,25 @@ pub enum RowId {
         old: u32,
         added: u32,
     },
+}
+
+/// Which files a row is one of. It follows from the range of the file's diff, but leaves out
+/// the commits: they change when a commit is added, and the row still stands for the same file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileList {
+    Uncommitted,
+    Untracked,
+    Committed,
+}
+
+impl FileList {
+    fn of(range: &DiffRange) -> Self {
+        match range {
+            DiffRange::Uncommitted { .. } => Self::Uncommitted,
+            DiffRange::Untracked { .. } => Self::Untracked,
+            DiffRange::Commit(_) | DiffRange::Between { .. } => Self::Committed,
+        }
+    }
 }
 
 /// What Right does on a row.
@@ -532,6 +551,7 @@ fn file_row(file: &ChangedFile, range: DiffRange) -> Row {
         Span::new(Role::Dim, directory),
         Span::new(Role::Plain, name),
     ];
+    let list = FileList::of(&range);
     let open = if file.churn == Churn::NestedRepository {
         Open::Say("No diff: this is a separate repository")
     } else {
@@ -549,7 +569,7 @@ fn file_row(file: &ChangedFile, range: DiffRange) -> Row {
         kind: Kind::Item(Item {
             id: RowId::File {
                 path: file.path.clone(),
-                untracked: file.kind == ChangeKind::Untracked,
+                list,
             },
             open: Some(open),
             copy: Some(path.clone()),
