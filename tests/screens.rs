@@ -412,9 +412,11 @@ fn the_worktree_of_the_base_has_a_heading_above_its_history() {
 
 #[test]
 fn the_worktree_hiroen_was_opened_in_opens_like_any_other() {
-    let mut session = Session::open(World::new(), 100, 34);
+    let mut world = World::new();
+    world.overview.worktrees[0].branch = Some("tea-corner".into());
+    let mut session = Session::open(world, 100, 34);
     session.press_all([NextGroup, NextGroup, NextGroup]);
-    assert!(session.selected().starts_with("● main  ~/dotfiles"));
+    assert!(session.selected().starts_with("● tea-corner  ~/dotfiles"));
     session.press(Open);
     session.resize(100, 18);
     assert_screen(
@@ -422,7 +424,7 @@ fn the_worktree_hiroen_was_opened_in_opens_like_any_other() {
         screen(
             100,
             "
-  dotfiles › WORKTREE  main   ~/dotfiles   ↑2 ↓2  from main
+  dotfiles › WORKTREE  tea-corner   ~/dotfiles   ↑2 ↓2  from main
 ───
   CHANGES 6
 ▎   M  .config/nix/pkgs/rex-explorer-float.patch ‖ +235 −17
