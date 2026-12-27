@@ -14,6 +14,7 @@ use crate::{
     git::GitError,
     model::{Answer, DiffRange, Patch, PatchLine, Query, RepoPath, SyntaxSpans, Timestamp},
     rows::{self, Item, Kind, Open, Row, RowId, Span},
+    text,
     theme::Role,
 };
 
@@ -514,9 +515,7 @@ impl Page {
                 None
             }
             State::Ready | State::Diff(_) => {
-                let lines = error.to_string();
-                let line = lines.lines().collect::<Vec<_>>().join(" ");
-                Some(Span::new(Role::Error, line))
+                Some(Span::new(Role::Error, text::one_line(&error.to_string())))
             }
         }
     }

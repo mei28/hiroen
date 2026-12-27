@@ -26,6 +26,11 @@ pub fn clean(text: &str) -> String {
     clean
 }
 
+/// A message of several lines, for a place that has room for one.
+pub fn one_line(text: &str) -> String {
+    text.lines().collect::<Vec<_>>().join(" ")
+}
+
 /// The number of terminal cells `text` takes.
 pub fn width(text: &str) -> usize {
     prefix(text, usize::MAX).1

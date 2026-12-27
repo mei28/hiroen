@@ -114,7 +114,7 @@ pub enum Open {
         header: Vec<Span>,
     },
     /// There is no page to open, and this is why.
-    Say(&'static str),
+    Say(String),
 }
 
 /// What a page shows: the text after the repository's name, and the rows.
@@ -484,7 +484,7 @@ fn worktree_row(worktree: &Worktree, home: Option<&Path>, now: Timestamp) -> Row
         right,
         kind: Kind::Item(Item {
             id: RowId::Worktree(worktree.path.clone()),
-            open: Some(Open::Say("Switching worktrees comes in version 2")),
+            open: Some(Open::Say("Switching worktrees comes in version 2".into())),
             copy: Some(worktree.path.to_string_lossy().into_owned()),
         }),
         ..Row::text(left)
@@ -553,7 +553,7 @@ fn file_row(file: &ChangedFile, range: DiffRange) -> Row {
     ];
     let list = FileList::of(&range);
     let open = if file.churn == Churn::NestedRepository {
-        Open::Say("No diff: this is a separate repository")
+        Open::Say("No diff: this is a separate repository".into())
     } else {
         Open::Page {
             query: Query::Diff(DiffTarget {
