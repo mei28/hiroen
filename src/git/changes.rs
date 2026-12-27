@@ -19,7 +19,7 @@ pub(super) fn read(top_level: &Path) -> Result<(Status, Vec<ChangedFile>), GitEr
         (joined(status), files)
     });
     let status = status?;
-    let files = if status.unborn {
+    let files = if status.head.is_none() {
         // The other answer is only that HEAD does not resolve.
         let empty_tree = ask(top_level, Read::EmptyTree, parse::object_name)?;
         files_since(top_level, Since::EmptyTree(&empty_tree))

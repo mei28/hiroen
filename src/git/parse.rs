@@ -108,10 +108,10 @@ pub(super) fn object_names(output: &[u8]) -> Result<Vec<Sha>, Malformed> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Status {
+    /// The commit of HEAD. None before the first one.
+    pub(super) head: Option<Sha>,
     /// None when HEAD is detached.
     pub(super) branch: Option<String>,
-    /// The branch has no commit yet.
-    pub(super) unborn: bool,
     pub(super) upstream: Option<Divergence>,
     /// The number of entries. A rename is one.
     pub(super) changes: usize,
@@ -134,8 +134,8 @@ pub(super) enum Tracked {
 /// `git status --porcelain=v2 -z --branch`
 pub(super) fn status(output: &[u8]) -> Result<Status, Malformed> {
     let mut status = Status {
+        head: None,
         branch: None,
-        unborn: false,
         upstream: None,
         changes: 0,
         tracked: HashMap::new(),
@@ -180,7 +180,7 @@ fn status_header(status: &mut Status, header: &[u8]) -> Result<(), Malformed> {
         return Err(malformed(header));
     };
     match name.as_str() {
-        "branch.oid" => status.unborn = value == "(initial)",
+        "branch.oid" => status.head = (value != "(initial)").then(|| Sha::new(value)),
         "branch.head" => status.branch = (value != "(detached)").then_some(value),
         "branch.ab" => {
             let (ahead, behind) = value
