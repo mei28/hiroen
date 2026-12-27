@@ -77,8 +77,8 @@ fn contents(top_level: &Path, worktree: &ListedWorktree) -> Contents {
 /// commit.
 type Position = (Option<Divergence>, Option<Timestamp>);
 
-/// Where the detached worktrees stand, by base and by commit. Two commits never change, so what
-/// is known stays true.
+/// Where the commits of detached worktrees stand, by base and by commit. Two commits never
+/// change, so what is known stays true.
 #[derive(Default)]
 pub(super) struct DetachedPositions(Mutex<HashMap<(Option<Sha>, Sha), Position>>);
 
@@ -90,7 +90,7 @@ pub(super) fn describe(
     detached: &DetachedPositions,
 ) -> Vec<Worktree> {
     let describe = |Found { listed, contents }| {
-        let ready = |changes| match detached.position(top_level, past, &listed) {
+        let ready = |changes| match position(top_level, past, detached, &listed) {
             Ok((divergence, time)) => WorktreeState::Ready {
                 changes,
                 divergence,
@@ -113,23 +113,27 @@ pub(super) fn describe(
     found.into_iter().map(describe).collect()
 }
 
+fn position(
+    top_level: &Path,
+    past: &Past,
+    detached: &DetachedPositions,
+    worktree: &ListedWorktree,
+) -> Result<Position, GitError> {
+    let Some(head) = &worktree.head else {
+        return Ok((None, None));
+    };
+    let branch = worktree
+        .branch
+        .as_ref()
+        .and_then(|name| past.refs.branch(name));
+    match branch {
+        Some(branch) => Ok((past.divergence(branch), branch.time)),
+        None => detached.position(top_level, past, head),
+    }
+}
+
 impl DetachedPositions {
-    fn position(
-        &self,
-        top_level: &Path,
-        past: &Past,
-        worktree: &ListedWorktree,
-    ) -> Result<Position, GitError> {
-        let Some(head) = &worktree.head else {
-            return Ok((None, None));
-        };
-        let branch = worktree
-            .branch
-            .as_ref()
-            .and_then(|name| past.refs.branch(name));
-        if let Some(branch) = branch {
-            return Ok((past.divergence(branch), branch.time));
-        }
+    fn position(&self, top_level: &Path, past: &Past, head: &Sha) -> Result<Position, GitError> {
         let base = past.refs.base().map(|base| &base.target);
         let key = (base.cloned(), head.clone());
         if let Some(position) = lock(&self.0).get(&key) {
