@@ -180,15 +180,7 @@ fn message(role: Role, text: &str) -> Row {
 }
 
 pub fn overview(overview: &Overview, home: Option<&Path>, now: Timestamp) -> Page {
-    let mut rows = vec![Row::heading("CHANGES", Some(overview.changes.len()))];
-    rows.extend(overview.changes.iter().map(|file| {
-        let work_tree = overview.work_tree.clone();
-        let range = match file.kind {
-            ChangeKind::Untracked => DiffRange::Untracked { work_tree },
-            _ => DiffRange::Uncommitted { work_tree },
-        };
-        file_row(file, range)
-    }));
+    let mut rows = change_rows(&overview.changes, &overview.work_tree);
 
     rows.push(Row::blank());
     rows.push(Row::heading("COMMITS", Some(overview.commit_total)));
@@ -224,6 +216,20 @@ pub fn overview(overview: &Overview, home: Option<&Path>, now: Timestamp) -> Pag
         header: overview_header(overview),
         rows,
     }
+}
+
+/// The files of `work_tree` that differ from its last commit, below their heading.
+fn change_rows(files: &[ChangedFile], work_tree: &Path) -> Vec<Row> {
+    let mut rows = vec![Row::heading("CHANGES", Some(files.len()))];
+    rows.extend(files.iter().map(|file| {
+        let work_tree = work_tree.to_owned();
+        let range = match file.kind {
+            ChangeKind::Untracked => DiffRange::Untracked { work_tree },
+            _ => DiffRange::Uncommitted { work_tree },
+        };
+        file_row(file, range)
+    }));
+    rows
 }
 
 fn overview_header(overview: &Overview) -> Vec<Span> {
@@ -407,11 +413,18 @@ fn standing_counts(Divergence { ahead, behind }: Divergence) -> Vec<Span> {
     ]
 }
 
-/// `base` is None when the base is no local branch and the branch itself is not loaded yet.
 fn branch_header(name: &str, standing: Standing, base: Option<&str>) -> Vec<Span> {
+    let title = match standing {
+        Standing::Base => format!("COMMITS  {name}"),
+        _ => format!("BRANCH  {name}"),
+    };
+    header(title, standing_note(standing, base))
+}
+
+/// `base` is None when the base is no local branch and the page itself is not loaded yet.
+fn standing_note(standing: Standing, base: Option<&str>) -> Vec<Span> {
     let note = match standing {
-        Standing::Base => return header(format!("COMMITS  {name}"), vec![]),
-        Standing::NoBase => return header(format!("BRANCH  {name}"), vec![]),
+        Standing::Base | Standing::NoBase => return vec![],
         Standing::Merged => match base {
             Some(base) => format!("merged into {base}"),
             None => "merged".to_owned(),
@@ -421,18 +434,26 @@ fn branch_header(name: &str, standing: Standing, base: Option<&str>) -> Vec<Span
             None => format!("↑{ahead} ↓{behind}"),
         },
     };
-    header(format!("BRANCH  {name}"), vec![Span::new(Role::Dim, note)])
+    vec![Span::new(Role::Dim, note)]
 }
 
 pub fn branch(detail: &BranchDetail, now: Timestamp) -> Page {
+    let BranchDetail { name, lineage } = detail;
+    Page {
+        header: branch_header(name, lineage.standing, lineage.base.as_deref()),
+        rows: lineage_rows(lineage, now),
+    }
+}
+
+/// The history of the base branch comes without a heading.
+fn lineage_rows(lineage: &Lineage, now: Timestamp) -> Vec<Row> {
     let Lineage {
         standing,
         base,
         commits,
         since_base,
-    } = &detail.lineage;
-    let base = base.as_deref();
-    let base_title = base.unwrap_or("base").to_uppercase();
+    } = lineage;
+    let base_title = base.as_deref().unwrap_or("base").to_uppercase();
     let mut rows = match standing {
         Standing::Base => vec![],
         Standing::NoBase => vec![Row::heading("COMMITS", Some(commits.len()))],
@@ -455,10 +476,7 @@ pub fn branch(detail: &BranchDetail, now: Timestamp) -> Page {
             rows.extend(files.map(|file| file_row(file, range.clone())));
         }
     }
-    Page {
-        header: branch_header(&detail.name, *standing, base),
-        rows,
-    }
+    rows
 }
 
 fn worktree_row(worktree: &Worktree, home: Option<&Path>, now: Timestamp) -> Row {
