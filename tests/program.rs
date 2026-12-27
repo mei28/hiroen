@@ -297,7 +297,7 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
     // Changes: a tracked file, a staged one and a new one.
     for (row, shown) in [
         ("lib.rs", "let step = 61"),
-        ("staged.txt", "staged"),
+        ("staged.txt", "+ staged"),
         ("新しい部屋", "ふたつ"),
     ] {
         select(&mut terminal, row);
