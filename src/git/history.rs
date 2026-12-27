@@ -7,9 +7,11 @@ use super::{
     command::Read,
     joined,
     parse::{self, DiffEntry},
-    past::commits,
+    past::{Past, commits},
 };
-use crate::model::{BranchDetail, ChangedFile, Commit, CommitDetail, Sha, Standing};
+use crate::model::{
+    BranchDetail, ChangedFile, Commit, CommitDetail, Lineage, Sha, SinceBase, Standing,
+};
 
 /// Every commit of HEAD. Empty before the first one.
 pub(super) fn of_head(top_level: &Path) -> Result<Vec<Commit>, GitError> {
@@ -48,24 +50,34 @@ fn changed_files(entries: Vec<DiffEntry>) -> Vec<ChangedFile> {
 }
 
 pub(super) fn branch(repository: &Repository, name: &str) -> Result<BranchDetail, GitError> {
-    let top_level = repository.top_level();
     let past = repository.past()?;
     let found = past
         .refs
         .branch(name)
         .ok_or_else(|| GitError::NoSuchBranch(name.to_owned()))?;
     let branch = past.branch(found)?;
+    Ok(BranchDetail {
+        lineage: lineage(repository.top_level(), &past, &branch.tip, branch.standing)?,
+        name: branch.name,
+    })
+}
+
+/// `standing` is where `tip` stands against the base.
+fn lineage(
+    top_level: &Path,
+    past: &Past,
+    tip: &Sha,
+    standing: Standing,
+) -> Result<Lineage, GitError> {
     let base = past.refs.base();
     let base_name = base.map(|base| base.short_name().to_owned());
-    let tip = &found.target;
 
-    let (Standing::Diverged(_), Some(base)) = (branch.standing, base) else {
-        return Ok(BranchDetail {
-            commits: commits(top_level, &past.refs, whole(tip))?,
-            branch,
+    let (Standing::Diverged(_), Some(base)) = (standing, base) else {
+        return Ok(Lineage {
+            standing,
             base: base_name,
-            files: Vec::new(),
-            merge_base: None,
+            commits: commits(top_level, &past.refs, whole(tip))?,
+            since_base: None,
         });
     };
     let only_here = Read::Log {
@@ -75,33 +87,35 @@ pub(super) fn branch(repository: &Repository, name: &str) -> Result<BranchDetail
     };
     let (commits, since_base) = thread::scope(|scope| {
         let commits = scope.spawn(|| commits(top_level, &past.refs, only_here));
-        let since_base = files_since_merge_base(top_level, &base.target, tip);
+        let since_base = since_base(top_level, &base.target, tip);
         (joined(commits), since_base)
     });
-    let (merge_base, files) = since_base?;
-    Ok(BranchDetail {
-        commits: commits?,
-        branch,
+    let since_base = since_base?;
+    Ok(Lineage {
+        standing,
         base: base_name,
-        files,
-        merge_base,
+        commits: commits?,
+        since_base,
     })
 }
 
-/// No merge base and no files when the two share no commit.
-fn files_since_merge_base(
-    top_level: &Path,
-    base: &Sha,
-    tip: &Sha,
-) -> Result<(Option<Sha>, Vec<ChangedFile>), GitError> {
+/// None when the two share no commit.
+fn since_base(top_level: &Path, base: &Sha, tip: &Sha) -> Result<Option<SinceBase>, GitError> {
     let merge_base = ask(top_level, Read::MergeBases(base, tip), parse::merge_base)?;
-    let files = match &merge_base {
-        Some(old) => ask(
-            top_level,
-            Read::FilesBetween { old, new: tip },
-            parse::diff_entries,
-        )?,
-        None => Vec::new(),
+    let Some(merge_base) = merge_base else {
+        return Ok(None);
     };
-    Ok((merge_base, changed_files(files)))
+    let files = ask(
+        top_level,
+        Read::FilesBetween {
+            old: &merge_base,
+            new: tip,
+        },
+        parse::diff_entries,
+    )?;
+    Ok(Some(SinceBase {
+        merge_base,
+        tip: tip.clone(),
+        files: changed_files(files),
+    }))
 }

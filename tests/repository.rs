@@ -13,7 +13,7 @@ use hiroen::{
     model::{
         Answer, Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail,
         DiffRange, DiffTarget, Divergence, Head, LineKind, Overview, Patch, Query, RECENT_COMMITS,
-        RefLabel, RepoPath, Sha, Standing, Worktree, WorktreeState,
+        RefLabel, RepoPath, Sha, SinceBase, Standing, Worktree, WorktreeState,
     },
 };
 use support::{
@@ -911,38 +911,47 @@ fn shows_what_a_diverged_branch_has_that_the_base_does_not() {
     };
 
     let feature = branch_detail(&repository, "機能");
-    assert_eq!(feature.branch, branch("機能"));
-    assert_eq!(feature.base, Some("main".to_owned()));
-    assert_eq!(subjects(&feature.commits), ["二", "一"]);
+    let listed = branch("機能");
+    assert_eq!(feature.name, listed.name);
+    let lineage = feature.lineage;
+    assert_eq!(lineage.standing, listed.standing);
+    assert_eq!(lineage.base, Some("main".to_owned()));
+    assert_eq!(subjects(&lineage.commits), ["二", "一"]);
+    let last = &lineage.commits[0];
     assert_eq!(
-        feature.commits[0].refs,
-        [RefLabel::Local("機能".to_owned())]
+        (&last.sha, last.time, &last.subject),
+        (&listed.tip, listed.time, &listed.subject)
     );
+    assert_eq!(last.refs, [RefLabel::Local("機能".to_owned())]);
+    let since_base = lineage.since_base.unwrap();
     assert_eq!(
-        feature.files,
-        [
-            change(ChangeKind::Added, "feature", lines(1, 0)),
-            change(ChangeKind::Modified, "shared", lines(1, 0)),
-        ]
+        since_base,
+        SinceBase {
+            merge_base: fork.clone(),
+            tip: listed.tip.clone(),
+            files: vec![
+                change(ChangeKind::Added, "feature", lines(1, 0)),
+                change(ChangeKind::Modified, "shared", lines(1, 0)),
+            ],
+        }
     );
-    assert_eq!(feature.merge_base, Some(fork.clone()));
     let range = DiffRange::Between {
         old: fork,
-        new: feature.branch.tip.clone(),
+        new: listed.tip,
     };
     assert_eq!(
-        written(&diff(&repository, &feature.files[1], range)),
+        written(&diff(&repository, &since_base.files[1], range)),
         [" 1", "+2"]
     );
 
-    let merged = branch_detail(&repository, "merged");
-    assert_eq!(merged.branch.standing, Standing::Merged);
+    let merged = branch_detail(&repository, "merged").lineage;
+    assert_eq!(merged.standing, Standing::Merged);
     assert_eq!(subjects(&merged.commits), ["fork", "始まり"]);
-    assert_eq!((merged.files, merged.merge_base), (vec![], None));
+    assert_eq!(merged.since_base, None);
 
-    let base = branch_detail(&repository, "main");
-    assert_eq!(base.branch.tip, main);
-    assert_eq!(base.branch.standing, Standing::Base);
+    let base = branch_detail(&repository, "main").lineage;
+    assert_eq!(base.commits[0].sha, main);
+    assert_eq!(base.standing, Standing::Base);
     assert_eq!(subjects(&base.commits), ["main", "fork", "始まり"]);
 }
 
@@ -953,10 +962,10 @@ fn shows_a_branch_that_shares_no_commit_with_the_base() {
     fixture.git(&["switch", "--quiet", "--orphan", "pages"]);
     fixture.commit("pages");
 
-    let pages = branch_detail(&fixture.open(), "pages");
+    let pages = branch_detail(&fixture.open(), "pages").lineage;
 
     assert_eq!(subjects(&pages.commits), ["pages"]);
-    assert_eq!((pages.files, pages.merge_base), (vec![], None));
+    assert_eq!(pages.since_base, None);
 }
 
 #[test]
@@ -966,8 +975,8 @@ fn shows_the_whole_history_of_a_branch_without_a_base() {
     fixture.git(&["branch", "--move", "trunk"]);
     let repository = fixture.open();
 
-    let trunk = branch_detail(&repository, "trunk");
-    assert_eq!(trunk.branch.standing, Standing::NoBase);
+    let trunk = branch_detail(&repository, "trunk").lineage;
+    assert_eq!(trunk.standing, Standing::NoBase);
     assert_eq!(trunk.base, None);
     assert_eq!(subjects(&trunk.commits), ["始まり"]);
 

@@ -281,18 +281,20 @@ impl World {
                     .clone();
                 let is_diverged = matches!(branch.standing, Standing::Diverged(_));
                 Answer::Branch(BranchDetail {
-                    base: Some("main".into()),
-                    commits: vec![
-                        commit("a111111", 608 * DAY, "update"),
-                        commit("b222222", 609 * DAY, "add ebi.nvim"),
-                    ],
-                    files: if is_diverged {
-                        vec![file("nvim/lua/plugins/ebi.lua", ChangeKind::Added, 30, 0)]
-                    } else {
-                        vec![]
+                    name: branch.name,
+                    lineage: Lineage {
+                        standing: branch.standing,
+                        base: Some("main".into()),
+                        commits: vec![
+                            commit("a111111", 608 * DAY, "update"),
+                            commit("b222222", 609 * DAY, "add ebi.nvim"),
+                        ],
+                        since_base: is_diverged.then(|| SinceBase {
+                            merge_base: sha("cafe"),
+                            tip: branch.tip,
+                            files: vec![file("nvim/lua/plugins/ebi.lua", ChangeKind::Added, 30, 0)],
+                        }),
                     },
-                    merge_base: is_diverged.then(|| sha("cafe")),
-                    branch,
                 })
             }
             Query::Diff(_) => Answer::Diff(self.patch.clone()),

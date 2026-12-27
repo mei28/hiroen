@@ -330,12 +330,13 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
                 left.extend(detail.files.iter().map(|file| diff(file, range.clone())));
             }
             Ok(Answer::Branch(detail)) => {
-                if let Some(old) = &detail.merge_base {
+                if let Some(since_base) = &detail.lineage.since_base {
                     let range = DiffRange::Between {
-                        old: old.clone(),
-                        new: detail.branch.tip.clone(),
+                        old: since_base.merge_base.clone(),
+                        new: since_base.tip.clone(),
                     };
-                    left.extend(detail.files.iter().map(|file| diff(file, range.clone())));
+                    let files = since_base.files.iter();
+                    left.extend(files.map(|file| diff(file, range.clone())));
                 }
             }
             Ok(Answer::Diff(_)) | Err(_) => {}

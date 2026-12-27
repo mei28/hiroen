@@ -9,8 +9,8 @@ use crate::{
     git::GitError,
     model::{
         Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail, DiffRange,
-        DiffTarget, Divergence, Head, LineKind, Overview, Patch, PatchLine, Query, RefLabel,
-        RepoPath, Sha, Standing, SyntaxSpans, Timestamp, Worktree, WorktreeState,
+        DiffTarget, Divergence, Head, LineKind, Lineage, Overview, Patch, PatchLine, Query,
+        RefLabel, RepoPath, Sha, Standing, SyntaxSpans, Timestamp, Worktree, WorktreeState,
     },
     text,
     theme::{Role, Tint},
@@ -167,7 +167,7 @@ pub fn overview(overview: &Overview, home: Option<&Path>, now: Timestamp) -> Pag
             ChangeKind::Untracked => DiffRange::Untracked,
             _ => DiffRange::Uncommitted,
         };
-        file_row(file, Some(range))
+        file_row(file, range)
     }));
 
     rows.push(Row::blank());
@@ -339,7 +339,7 @@ pub fn commit(detail: &CommitDetail, now: Timestamp) -> Page {
     heading.left.extend(total_churn(files));
     rows.push(heading);
     let range = DiffRange::Commit(commit.sha.clone());
-    rows.extend(files.iter().map(|file| file_row(file, Some(range.clone()))));
+    rows.extend(files.iter().map(|file| file_row(file, range.clone())));
     Page {
         header: commit_header(commit, now),
         rows,
@@ -372,7 +372,7 @@ fn branch_row(branch: &Branch, base: Option<&str>, now: Timestamp) -> Row {
             id: RowId::Branch(name.clone()),
             open: Some(Open::Page {
                 query: Query::Branch(name.clone()),
-                header: branch_header(branch, base),
+                header: branch_header(name, branch.standing, base),
             }),
             copy: Some(name.clone()),
         }),
@@ -388,9 +388,8 @@ fn standing_counts(Divergence { ahead, behind }: Divergence) -> Vec<Span> {
 }
 
 /// `base` is None when the base is no local branch and the branch itself is not loaded yet.
-fn branch_header(branch: &Branch, base: Option<&str>) -> Vec<Span> {
-    let name = &branch.name;
-    let note = match branch.standing {
+fn branch_header(name: &str, standing: Standing, base: Option<&str>) -> Vec<Span> {
+    let note = match standing {
         Standing::Base => return header(format!("COMMITS  {name}"), vec![]),
         Standing::NoBase => return header(format!("BRANCH  {name}"), vec![]),
         Standing::Merged => match base {
@@ -406,36 +405,38 @@ fn branch_header(branch: &Branch, base: Option<&str>) -> Vec<Span> {
 }
 
 pub fn branch(detail: &BranchDetail, now: Timestamp) -> Page {
-    let base = detail.base.as_deref();
+    let Lineage {
+        standing,
+        base,
+        commits,
+        since_base,
+    } = &detail.lineage;
+    let base = base.as_deref();
     let base_title = base.unwrap_or("base").to_uppercase();
-    let mut rows = match detail.branch.standing {
+    let mut rows = match standing {
         Standing::Base => vec![],
-        Standing::NoBase => vec![Row::heading("COMMITS", Some(detail.commits.len()))],
+        Standing::NoBase => vec![Row::heading("COMMITS", Some(commits.len()))],
         Standing::Merged => vec![Row::heading(format!("ALREADY IN {base_title}"), None)],
         Standing::Diverged(_) => {
-            vec![Row::heading(
-                "COMMITS ONLY HERE",
-                Some(detail.commits.len()),
-            )]
+            vec![Row::heading("COMMITS ONLY HERE", Some(commits.len()))]
         }
     };
-    rows.extend(detail.commits.iter().map(|commit| commit_row(commit, now)));
-    if let Standing::Diverged(_) = detail.branch.standing {
+    rows.extend(commits.iter().map(|commit| commit_row(commit, now)));
+    if let Standing::Diverged(_) = standing {
         rows.push(Row::blank());
         rows.push(Row::heading(format!("CHANGED SINCE {base_title}"), None));
-        let range = detail.merge_base.as_ref().map(|old| DiffRange::Between {
-            old: old.clone(),
-            new: detail.branch.tip.clone(),
-        });
-        rows.extend(
-            detail
-                .files
-                .iter()
-                .map(|file| file_row(file, range.clone())),
-        );
+        // Without a commit in common there is nothing to compare, and only the heading shows.
+        if let Some(since_base) = since_base {
+            let range = DiffRange::Between {
+                old: since_base.merge_base.clone(),
+                new: since_base.tip.clone(),
+            };
+            let files = since_base.files.iter();
+            rows.extend(files.map(|file| file_row(file, range.clone())));
+        }
     }
     Page {
-        header: branch_header(&detail.branch, base),
+        header: branch_header(&detail.name, *standing, base),
         rows,
     }
 }
@@ -507,8 +508,7 @@ fn short_path(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
-/// `range` is None when the two sides of the file's diff are unknown, so it cannot be opened.
-fn file_row(file: &ChangedFile, range: Option<DiffRange>) -> Row {
+fn file_row(file: &ChangedFile, range: DiffRange) -> Row {
     let (role, letter) = match file.kind {
         ChangeKind::Added => (Role::Added, 'A'),
         ChangeKind::Untracked => (Role::Added, '+'),
@@ -532,16 +532,16 @@ fn file_row(file: &ChangedFile, range: Option<DiffRange>) -> Row {
         Span::new(Role::Plain, name),
     ];
     let open = if file.churn == Churn::NestedRepository {
-        Some(Open::Say("No diff: this is a separate repository"))
+        Open::Say("No diff: this is a separate repository")
     } else {
-        range.map(|range| Open::Page {
+        Open::Page {
             query: Query::Diff(DiffTarget {
                 path: file.path.clone(),
                 old_path: file.old_path.clone(),
                 range,
             }),
             header: header(&path, churn(&file.churn)),
-        })
+        }
     };
     Row {
         right: churn(&file.churn),
@@ -550,7 +550,7 @@ fn file_row(file: &ChangedFile, range: Option<DiffRange>) -> Row {
                 path: file.path.clone(),
                 untracked: file.kind == ChangeKind::Untracked,
             },
-            open,
+            open: Some(open),
             copy: Some(path.clone()),
         }),
         ..Row::text(left)

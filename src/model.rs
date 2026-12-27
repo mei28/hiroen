@@ -166,16 +166,29 @@ pub struct Branch {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchDetail {
-    pub branch: Branch,
+    pub name: String,
+    pub lineage: Lineage,
+}
+
+/// What led to a tip, seen from the base branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lineage {
+    pub standing: Standing,
     /// The name of the base branch, when there is one.
     pub base: Option<String>,
-    /// Only the commits missing from the base when the branch has diverged, otherwise its
-    /// whole history.
+    /// Only the commits missing from the base when the tip has diverged, otherwise its whole
+    /// history.
     pub commits: Vec<Commit>,
-    /// From the merge base to the tip. Empty unless the branch has diverged.
+    /// None unless the tip has diverged from a base it shares a commit with.
+    pub since_base: Option<SinceBase>,
+}
+
+/// What changed from where a tip left the base up to the tip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SinceBase {
+    pub merge_base: Sha,
+    pub tip: Sha,
     pub files: Vec<ChangedFile>,
-    /// Where the diverged branch left the base.
-    pub merge_base: Option<Sha>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
