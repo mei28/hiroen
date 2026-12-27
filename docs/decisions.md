@@ -84,6 +84,8 @@ it did not.
   description does not contain a branch.
 - The branch and HEAD of the worktree come from the `git status` that lists its changes. No further
   program is started for them.
+- The header has the name, the distance from the base and then the path. A narrow terminal cuts the end of
+  the line, and the distance says more than the end of a path. The order is also that of the branch page.
 - The history of a worktree on the base branch has the heading `COMMITS` and a count. Without it the
   commits would read as part of `CHANGES`, and `Tab` would not reach them. The base branch's own page
   has only the history and stays without that heading.

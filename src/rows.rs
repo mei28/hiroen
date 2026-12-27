@@ -530,14 +530,14 @@ fn worktree_name(branch: Option<&str>) -> &str {
     branch.unwrap_or("detached")
 }
 
-/// `standing` is empty while the page is loading.
+/// `standing` is empty while the page is loading. The path comes last, because a narrow terminal
+/// cuts the end, and a path is long.
 fn worktree_header(name: &str, path: &Path, home: Option<&Path>, standing: Vec<Span>) -> Vec<Span> {
-    let path = Span::new(Role::Dim, short_path(path, home));
-    let mut note = vec![path];
-    if !standing.is_empty() {
+    let mut note = standing;
+    if !note.is_empty() {
         note.push(Span::new(Role::Plain, "   "));
-        note.extend(standing);
     }
+    note.push(Span::new(Role::Dim, short_path(path, home)));
     header(format!("WORKTREE  {name}"), note)
 }
 

@@ -328,7 +328,7 @@ fn a_diverged_worktree_shows_its_changes_above_what_its_branch_shows() {
         screen(
             70,
             "
-  ryokan › WORKTREE  tea-corner   ~/ryokan-tea   ↑2 ↓2  from main
+  ryokan › WORKTREE  tea-corner   ↑2 ↓2  from main   ~/ryokan-tea
 ───
   CHANGES 1
 ▎   M  src/tea.rs ‖ +1 −0
@@ -343,6 +343,31 @@ fn a_diverged_worktree_shows_its_changes_above_what_its_branch_shows() {
   ↑↓ select   → open   ← back   Tab next section   y copy   q close",
         ),
     );
+}
+
+#[test]
+fn a_narrow_terminal_cuts_the_path_of_a_worktree_and_not_where_it_stands() {
+    for (standing, note) in [
+        (diverged(9, 4), "↑9 ↓4  from main"),
+        (Standing::Merged, "merged into main"),
+    ] {
+        let mut world = World::new();
+        world.repository = "hotaru";
+        let worktree = &mut world.overview.worktrees[2];
+        worktree.path = "/home/mei/Documents/hotaru/.bonsai/feature-auto-hide-on-capture".into();
+        worktree.branch = Some("feature/auto-hide-on-capture".into());
+        world.lineage.standing = standing;
+        let mut session = Session::open(world, 80, 13);
+        session.press_all([Last, Open]);
+        let whole = format!(
+            "  hotaru › WORKTREE  feature/auto-hide-on-capture   {note}   \
+             ~/Documents/hotaru/.bonsai/feature-auto-hide-on-capture"
+        );
+        let shown = session.lines().swap_remove(0);
+        assert!(shown.contains(&format!("{note}   ~/")), "{shown}");
+        let cut = shown.strip_suffix('…');
+        assert!(cut.is_some_and(|cut| whole.starts_with(cut)), "{shown}");
+    }
 }
 
 /// The lineage of a worktree that adds nothing to the base.
@@ -365,7 +390,7 @@ fn a_merged_worktree_says_so_and_shows_its_history_below_its_changes() {
         screen(
             100,
             "
-  dotfiles › WORKTREE  i12-yazi-float   ~/dotfiles/.bonsai/i12-yazi-float   merged into main
+  dotfiles › WORKTREE  i12-yazi-float   merged into main   ~/dotfiles/.bonsai/i12-yazi-float
 ───
   CHANGES 1
 ▎   M  src/tea.rs ‖ +1 −0
@@ -424,7 +449,7 @@ fn the_worktree_hiroen_was_opened_in_opens_like_any_other() {
         screen(
             100,
             "
-  dotfiles › WORKTREE  tea-corner   ~/dotfiles   ↑2 ↓2  from main
+  dotfiles › WORKTREE  tea-corner   ↑2 ↓2  from main   ~/dotfiles
 ───
   CHANGES 6
 ▎   M  .config/nix/pkgs/rex-explorer-float.patch ‖ +235 −17
@@ -457,7 +482,7 @@ fn a_detached_worktree_is_called_so_and_shows_what_led_to_its_commit() {
         screen(
             100,
             "
-  dotfiles › WORKTREE  detached   ~/dotfiles/.bonsai/i13-herdrex-trial   ↑2 ↓2  from main
+  dotfiles › WORKTREE  detached   ↑2 ↓2  from main   ~/dotfiles/.bonsai/i13-herdrex-trial
 ───
   CHANGES 1
 ▎   M  src/tea.rs ‖ +1 −0
@@ -485,7 +510,7 @@ fn a_worktree_without_changes_keeps_the_heading_and_selects_its_last_commit() {
         screen(
             100,
             "
-  dotfiles › WORKTREE  i13-herdrex-trial   ~/dotfiles/.bonsai/i13-herdrex-trial   ↑2 ↓2  from main
+  dotfiles › WORKTREE  i13-herdrex-trial   ↑2 ↓2  from main   ~/dotfiles/.bonsai/i13-herdrex-trial
 ───
   CHANGES 0
 
