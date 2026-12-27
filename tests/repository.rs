@@ -158,7 +158,7 @@ fn does_not_open_with_a_git_that_would_ignore_a_protection() {
     assert_eq!(error, GitError::TooOld { found: (2, 45, 0) });
     assert_eq!(
         error.to_string(),
-        "git 2.45.0 では動きません。2.45.1 以降が必要です"
+        "git 2.45.0 is too old: hiroen needs 2.45.1 or newer"
     );
 }
 

@@ -16,13 +16,13 @@ use hiroen::{
 };
 
 const HELP: &str = "\
-git リポジトリーの状態を見るだけの端末の道具。リポジトリーには何も書かない。
+Shows the state of a git repository in the terminal and changes nothing.
 
-使い方: hiroen [DIR]
+Usage: hiroen [DIR]
 
-  DIR            見たいリポジトリーの中のフォルダー（省くと今いるフォルダー）
-  -h, --help     この説明を出す
-  -V, --version  版を出す
+  DIR            a folder in the repository to show (default: the current folder)
+  -h, --help     print this help
+  -V, --version  print the version
 ";
 
 enum Command {
@@ -66,11 +66,11 @@ fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, String> {
             Some("-h" | "--help") => return Ok(Command::Help),
             Some("-V" | "--version") => return Ok(Command::Version),
             Some(option) if option.starts_with('-') => {
-                return Err(format!("知らないオプションです: {option}"));
+                return Err(format!("unknown option: {option}"));
             }
             _ if directory.is_some() => {
                 let extra = argument.to_string_lossy();
-                return Err(format!("フォルダーは 1 つだけ指定できます: {extra}"));
+                return Err(format!("only one folder can be given: {extra}"));
             }
             _ => directory = Some(PathBuf::from(argument)),
         }
@@ -80,7 +80,7 @@ fn parse(arguments: impl Iterator<Item = OsString>) -> Result<Command, String> {
 
 fn show(directory: PathBuf) -> Result<(), Box<dyn Error>> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
-        return Err("端末の中で起動してください".into());
+        return Err("start hiroen in a terminal".into());
     }
     let repository = Repository::discover(&directory)?;
     let top_level = repository.top_level();

@@ -145,7 +145,7 @@ impl Row {
 }
 
 pub fn loading() -> Vec<Row> {
-    vec![message(Role::Dim, "読み込み中…")]
+    vec![message(Role::Dim, "Loading…")]
 }
 
 pub fn failure(error: &GitError) -> Vec<Row> {
@@ -463,7 +463,7 @@ fn worktree_row(worktree: &Worktree, home: Option<&Path>, now: Timestamp) -> Row
         right,
         kind: Kind::Item(Item {
             id: RowId::Worktree(worktree.path.clone()),
-            open: Some(Open::Say("worktree への切り替えは第 2 版")),
+            open: Some(Open::Say("Switching worktrees comes in version 2")),
             copy: Some(worktree.path.to_string_lossy().into_owned()),
         }),
         ..Row::text(left)
@@ -532,7 +532,7 @@ fn file_row(file: &ChangedFile, range: Option<DiffRange>) -> Row {
         Span::new(Role::Plain, name),
     ];
     let open = if file.churn == Churn::NestedRepository {
-        Some(Open::Say("別のリポジトリーなので差分はありません"))
+        Some(Open::Say("No diff: this is a separate repository"))
     } else {
         range.map(|range| Open::Page {
             query: Query::Diff(DiffTarget {
@@ -604,7 +604,7 @@ pub fn diff(path: &RepoPath, patch: &Patch, syntax: &[SyntaxSpans]) -> Vec<Row> 
         .map(|note| message(Role::Dim, note))
         .collect();
     if patch.hunks.is_empty() && rows.is_empty() {
-        rows.push(message(Role::Dim, "差分はありません"));
+        rows.push(message(Role::Dim, "No differences"));
     }
     let digits = number_width(patch);
     let mut syntax = syntax.iter();
@@ -633,10 +633,7 @@ pub fn diff(path: &RepoPath, patch: &Patch, syntax: &[SyntaxSpans]) -> Vec<Row> 
     }
     if patch.truncated {
         rows.push(Row::blank());
-        rows.push(message(
-            Role::Dim,
-            "長い差分のため、ここから先は省いています",
-        ));
+        rows.push(message(Role::Dim, "This diff is too long to show the rest"));
     }
     rows
 }

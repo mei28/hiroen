@@ -88,7 +88,7 @@ fn the_overview_shows_the_four_sections_in_the_order_of_the_mock() {
       i12-yazi-float  ~/dotfiles/.bonsai/i12-yazi-float ‖ 3 changes  ↑2  4m
       i13-herdrex-trial  ~/dotfiles/.bonsai/i13-herdrex-trial ‖ clean  ↑5  26m
 ───
-  ↑↓ 選ぶ   → 開く   Tab 次の見出し   y コピー   Esc 閉じる",
+  ↑↓ select   → open   Tab next section   y copy   Esc close",
         ),
     );
 }
@@ -223,7 +223,7 @@ fn a_diff_shows_line_numbers_markers_and_hunks() {
         100,
         "
 ───
-  ↑↓ 選ぶ   → 開く   ← 戻る   Tab 次のまとまり   y コピー   q 閉じる",
+  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
     ));
     assert_screen(session.lines(), expected);
 }
@@ -319,7 +319,7 @@ fn a_worktree_says_that_switching_comes_later() {
     let mut session = Session::open(World::new(), 100, 34);
     session.press_all([Last, Open]);
     let lines = session.lines();
-    assert_eq!(lines[33], "  worktree への切り替えは第 2 版");
+    assert_eq!(lines[33], "  Switching worktrees comes in version 2");
     assert!(lines[2].contains("CHANGES"), "the page stays");
 }
 
@@ -336,7 +336,7 @@ fn copy_takes_the_path_the_line_the_commit_and_the_branch() {
     );
     assert_eq!(
         session.lines()[33],
-        "  コピー: .config/nix/pkgs/rex-explorer-float.patch"
+        "  Copied .config/nix/pkgs/rex-explorer-float.patch"
     );
     session.press(NextGroup);
     assert_eq!(copy(&mut session), sha("c710ad5").as_str());
@@ -359,7 +359,7 @@ fn the_toast_leaves_after_a_while() {
     let until = session.app.deadline(session.now()).expect("a deadline");
     assert_eq!(until - session.start, Duration::from_millis(1800));
     session.elapsed = until - session.start;
-    assert!(session.lines()[33].starts_with("  ↑↓ 選ぶ"));
+    assert!(session.lines()[33].starts_with("  ↑↓ select"));
     assert_eq!(session.app.deadline(session.now()), None);
 }
 
@@ -496,7 +496,7 @@ fn a_page_that_loads_slowly_shows_after_60_ms() {
     session.elapsed = Duration::from_millis(60);
     let lines = session.lines();
     assert!(lines[0].starts_with("  dotfiles › .config/nix/pkgs/rex-explorer-float.patch"));
-    assert_eq!(lines[2], "    読み込み中…");
+    assert_eq!(lines[2], "    Loading…");
     session.answer_held();
     assert!(session.lines()[2].starts_with("    @@ 9"));
 }
@@ -524,7 +524,7 @@ fn the_first_frames_are_quiet_until_the_overview_is_there() {
     session.refresh();
     assert_eq!(session.lines()[2], "");
     session.elapsed = Duration::from_millis(60);
-    assert_eq!(session.lines()[2], "    読み込み中…");
+    assert_eq!(session.lines()[2], "    Loading…");
     session.answer_held();
     assert_eq!(session.lines()[2], "  CHANGES 6");
 }
@@ -545,7 +545,7 @@ fn a_page_that_never_loaded_shows_the_error_and_loads_on_the_next_refresh() {
     assert_eq!(lines[2], "    git status: fatal: bad index");
     assert_eq!(lines[3], "    fatal: ␛[31mgiving up");
     assert!(
-        lines[33].starts_with("  ↑↓ 選ぶ"),
+        lines[33].starts_with("  ↑↓ select"),
         "the error is not said twice"
     );
     session.world.failure = None;
@@ -592,14 +592,14 @@ fn refresh_says_when_it_is_done_and_not_before() {
     let mut session = Session::open(World::new(), 100, 34);
     session.hold = true;
     session.press(Refresh);
-    assert!(session.lines()[33].starts_with("  ↑↓ 選ぶ"));
+    assert!(session.lines()[33].starts_with("  ↑↓ select"));
     session.answer_held();
-    assert_eq!(session.lines()[33], "  読み直しました");
+    assert_eq!(session.lines()[33], "  Refreshed");
     session.elapsed = Duration::from_secs(2);
     session.refresh();
     session.answer_held();
     assert!(
-        session.lines()[33].starts_with("  ↑↓ 選ぶ"),
+        session.lines()[33].starts_with("  ↑↓ select"),
         "the timer says nothing"
     );
 }
@@ -616,7 +616,7 @@ fn a_refresh_never_overlaps_another_but_r_is_not_lost() {
     session.answer_held();
     assert_eq!(session.held.len(), 1, "r asked for something newer");
     session.answer_held();
-    assert_eq!(session.lines()[33], "  読み直しました");
+    assert_eq!(session.lines()[33], "  Refreshed");
     assert!(!session.app.is_refreshing());
 }
 
@@ -930,7 +930,7 @@ fn a_diff_whose_changes_were_committed_becomes_empty() {
         "{}",
         lines[0]
     );
-    assert_eq!(lines[2], "    差分はありません");
+    assert_eq!(lines[2], "    No differences");
     assert_eq!(lines[3], "");
 }
 
@@ -945,7 +945,7 @@ fn a_patch_that_was_cut_off_says_so_at_its_end() {
         lines[0].ends_with("+235 −17"),
         "its own lines are not all of them"
     );
-    assert_eq!(lines[13], "    長い差分のため、ここから先は省いています");
+    assert_eq!(lines[13], "    This diff is too long to show the rest");
 }
 
 #[test]
@@ -1007,7 +1007,7 @@ fn a_file_without_line_counts_says_what_it_is() {
     session.press_all([Down, Down, Open]);
     assert_eq!(
         session.lines()[33],
-        "  別のリポジトリーなので差分はありません"
+        "  No diff: this is a separate repository"
     );
 }
 

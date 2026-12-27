@@ -82,7 +82,7 @@ fn hold(directory: &Path) -> Vec<Duration> {
                 thread::sleep(Duration::from_millis(16));
             }
             // A marker no history shows: y names the commit it copied.
-            let lag = time(&mut terminal, "y", "コピー");
+            let lag = time(&mut terminal, "y", "Copied");
             terminal.press("q");
             terminal.wait_for_exit();
             lag

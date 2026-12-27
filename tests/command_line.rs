@@ -52,6 +52,6 @@ fn without_a_terminal_it_says_so_and_writes_no_sequences() {
     assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stdout).is_empty());
     let message = text(&output.stderr);
-    assert!(message.contains("端末"), "{message}");
+    assert!(message.contains("in a terminal"), "{message}");
     assert!(!message.contains('\x1b'));
 }

@@ -73,6 +73,7 @@ it did not.
 
 ## Where hiroen differs from the HTML mock
 
+- The hints and messages are in English, like the headings. In the mock they were Japanese.
 - The base branch opens its history, as `main` does in the mock. Any other branch opens its own page,
   the checked-out one too. In the mock the checked-out branch was always `main`.
 - `↑` at the first row scrolls to the text above it. In the mock the start of a long commit message

@@ -37,20 +37,20 @@ pub type Version = (u32, u32, u32);
 /// git did not answer. The message is what git printed, ready for the screen.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum GitError {
-    #[error("git を起動できません: {0}")]
+    #[error("cannot start git: {0}")]
     Start(String),
     #[error("git {command}: {message}")]
     Failed { command: String, message: String },
-    #[error("git {} では動きません。{} 以降が必要です", dotted(found), dotted(&OLDEST_GIT))]
+    #[error("git {} is too old: hiroen needs {} or newer", dotted(found), dotted(&OLDEST_GIT))]
     TooOld { found: Version },
     /// The branch was there when its name was read.
-    #[error("ブランチ {0} はもうありません")]
+    #[error("branch {0} no longer exists")]
     NoSuchBranch(String),
     /// An untracked file, which hiroen reads itself.
-    #[error("{} を読めません: {reason}", path.display())]
+    #[error("cannot read {}: {reason}", path.display())]
     Unreadable { path: RepoPath, reason: String },
     /// git answered in a form hiroen does not know.
-    #[error("git {command} の出力を読めません: {detail}")]
+    #[error("cannot read the output of git {command}: {detail}")]
     Unexpected { command: String, detail: String },
 }
 

@@ -51,9 +51,9 @@ pub fn mouse_action(mouse: &MouseEvent) -> Option<Action> {
 /// The keys the footer explains. `nested` is false on the first page.
 pub fn hints(nested: bool) -> &'static str {
     if nested {
-        "↑↓ 選ぶ   → 開く   ← 戻る   Tab 次のまとまり   y コピー   q 閉じる"
+        "↑↓ select   → open   ← back   Tab next section   y copy   q close"
     } else {
-        "↑↓ 選ぶ   → 開く   Tab 次の見出し   y コピー   Esc 閉じる"
+        "↑↓ select   → open   Tab next section   y copy   Esc close"
     }
 }
 

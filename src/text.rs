@@ -68,7 +68,7 @@ pub fn long_age(time: Timestamp, now: Timestamp) -> String {
 /// The age in at most four cells, up to 999 years.
 pub fn short_age(time: Timestamp, now: Timestamp) -> String {
     match Age::between(time, now) {
-        Age::Future => "未来".into(),
+        Age::Future => "soon".into(),
         Age::Seconds(number) => format!("{number}s"),
         Age::Minutes(number) => format!("{number}m"),
         Age::Hours(number) => format!("{number}h"),
@@ -213,7 +213,7 @@ mod tests {
     #[test]
     fn the_short_age_keeps_the_largest_unit() {
         for (seconds, expected) in [
-            (-5, "未来"),
+            (-5, "soon"),
             (30, "30s"),
             (65 * 60, "65m"),
             (20 * 3600, "20h"),

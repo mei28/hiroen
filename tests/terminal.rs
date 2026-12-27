@@ -329,8 +329,8 @@ fn y_puts_the_path_on_the_clipboard_through_the_terminal() {
     terminal.wait_until("the copy", |t| {
         contains(&t.output(), b"\x1b]52;c;ZG9jcy9yZXgubWQ=\x1b\\")
     });
-    terminal.wait_until("the toast", |t| t.text().contains("コピー: docs/rex.md"));
-    terminal.wait_until("the end of the toast", |t| t.text().contains("Esc 閉じる"));
+    terminal.wait_until("the toast", |t| t.text().contains("Copied docs/rex.md"));
+    terminal.wait_until("the end of the toast", |t| t.text().contains("Esc close"));
     terminal.send(b"q");
     terminal.end().unwrap();
 }
@@ -338,7 +338,7 @@ fn y_puts_the_path_on_the_clipboard_through_the_terminal() {
 #[test]
 fn a_new_window_size_is_used_at_once() {
     let mut terminal = Terminal::start(false);
-    terminal.wait_until("the overview", |t| t.text().contains("Esc 閉じる"));
+    terminal.wait_until("the overview", |t| t.text().contains("Esc close"));
     let size = PtySize {
         rows: 12,
         cols: 60,
@@ -354,7 +354,7 @@ fn a_new_window_size_is_used_at_once() {
         lines
             .lines()
             .nth(11)
-            .is_some_and(|line| line.contains("Tab 次の見出し"))
+            .is_some_and(|line| line.contains("Tab next section"))
     });
     terminal.send(b"q");
     terminal.end().unwrap();

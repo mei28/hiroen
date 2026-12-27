@@ -260,9 +260,9 @@ fn press_all(terminal: &mut Terminal) {
     for key in KEYS_THAT_STAY {
         terminal.press(key);
     }
-    terminal.wait_for("コピー");
+    terminal.wait_for("Copied");
     terminal.press("r");
-    terminal.wait_for("読み直しました");
+    terminal.wait_for("Refreshed");
 }
 
 /// Moves to the first row that contains `text`. The whole page has to be on the screen.
@@ -352,7 +352,7 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
     // Worktrees open nothing yet.
     select(&mut terminal, "other-tree");
     terminal.press(key::RIGHT);
-    terminal.wait_for("第 2 版");
+    terminal.wait_for("version 2");
 
     // Past at least one refresh that nobody asked for.
     terminal.settle(Duration::from_millis(5500));
@@ -405,7 +405,7 @@ fn a_key_starts_git_only_to_open_a_page() {
     let mut terminal = fixture.open();
     // The next refresh is at least five seconds away from this one.
     terminal.press("r");
-    terminal.wait_for("読み直しました");
+    terminal.wait_for("Refreshed");
     let before = fixture.started().len();
 
     for key in [
@@ -483,7 +483,7 @@ fn y_hands_the_path_to_the_terminal() {
     let mut terminal = fixture.open();
     select(&mut terminal, "staged.txt");
     terminal.press("y");
-    terminal.wait_for("コピー: staged.txt");
+    terminal.wait_for("Copied staged.txt");
     let written = String::from_utf8_lossy(&terminal.written).into_owned();
     // base64 of "staged.txt"
     assert!(written.contains("\x1b]52;c;c3RhZ2VkLnR4dA=="));

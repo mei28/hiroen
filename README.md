@@ -27,8 +27,6 @@ the row you came from.
   <img src="docs/images/diff-light.png" width="612" alt="A diff with line numbers, syntax colors and the changed words marked">
 </picture>
 
-The key hints and messages on the screen are in Japanese.
-
 ## Keys
 
 | Key | Action |

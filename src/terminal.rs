@@ -158,7 +158,12 @@ impl Reader {
         let mut buffer = [0; 4096];
         loop {
             match self.0.read(&mut buffer) {
-                Ok(0) => return Err(io::Error::new(ErrorKind::UnexpectedEof, "端末が閉じました")),
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        ErrorKind::UnexpectedEof,
+                        "the terminal was closed",
+                    ));
+                }
                 Ok(length) => return Ok(buffer[..length].to_vec()),
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),

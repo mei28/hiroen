@@ -218,7 +218,7 @@ impl App {
         }
         self.error = refresh.error.take();
         if refresh.announce {
-            self.say("読み直しました", now);
+            self.say("Refreshed", now);
         }
         self.refresh = None;
         if mem::take(&mut self.refresh_again) {
@@ -364,7 +364,7 @@ impl App {
         let Some(text) = self.top().list.item().and_then(|item| item.copy.clone()) else {
             return vec![];
         };
-        self.say(format!("コピー: {text}"), now);
+        self.say(format!("Copied {text}"), now);
         vec![Effect::Copy(text)]
     }
 
