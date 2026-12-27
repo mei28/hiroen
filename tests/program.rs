@@ -76,15 +76,7 @@ impl Fixture {
         self.write("side.md", "# side\n");
         self.commit("docs: only on the side branch");
         self.git(&["switch", "--quiet", "main"]);
-        let worktree = self.repository.with_file_name("other-tree");
-        self.git(&[
-            "worktree",
-            "add",
-            "--quiet",
-            "-b",
-            "tree-work",
-            worktree.to_str().expect("UTF-8"),
-        ]);
+        self.fill_the_other_tree();
         // On the server's side, for a program that would ask it.
         let port = self.remote.local_addr().expect("the port").port();
         self.git(&[
@@ -108,6 +100,37 @@ impl Fixture {
             .open(&unchanged)
             .and_then(|file| file.set_modified(later))
             .expect("a new time");
+    }
+
+    /// One commit that the base does not have, and a change of each kind on top of it. The commit
+    /// and the work tree both change `src/lib.rs`, at its two ends.
+    fn fill_the_other_tree(&self) {
+        let tree = self.other_tree();
+        let path = tree.to_str().expect("UTF-8");
+        self.git(&["worktree", "add", "--quiet", "-b", "tree-work", path]);
+        let committed = format!("// in the commit\n// also in it\n{}", source(60));
+        write(&tree.join("src/lib.rs"), &committed);
+        git_in(
+            &tree,
+            &[
+                "commit",
+                "--quiet",
+                "--all",
+                "--message",
+                "feat: work beside main",
+            ],
+        );
+        write(
+            &tree.join("src/lib.rs"),
+            &format!("{committed}// only on disk\n"),
+        );
+        write(&tree.join("zabuton.txt"), "two cushions\n");
+        git_in(&tree, &["add", "zabuton.txt"]);
+        write(&tree.join("窓.txt"), "庭が見える\n");
+    }
+
+    fn other_tree(&self) -> PathBuf {
+        self.repository.with_file_name("other-tree")
     }
 
     fn write(&self, path: &str, content: &str) {
@@ -154,7 +177,7 @@ impl Fixture {
     fn snapshot(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         let mut files = BTreeMap::new();
         read_tree(&self.repository, &mut files);
-        read_tree(&self.repository.with_file_name("other-tree"), &mut files);
+        read_tree(&self.other_tree(), &mut files);
         files
     }
 
@@ -356,10 +379,11 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
     terminal.press(key::LEFT);
     terminal.wait_for("WORKTREES");
 
-    // Worktrees open nothing yet.
-    select(&mut terminal, "other-tree");
+    // The other worktree.
+    select(&mut terminal, "/other-tree");
     terminal.press(key::RIGHT);
-    terminal.wait_for("version 2");
+    terminal.wait_for("CHANGED SINCE MAIN");
+    press_all(&mut terminal);
 
     // Past at least one refresh that nobody asked for.
     terminal.settle(Duration::from_millis(5500));
@@ -462,6 +486,7 @@ fn left_returns_to_the_row_that_was_opened() {
         ("新しい部屋", "ふたつ"),
         ("feat: step 58", "FILES"),
         ("side-work  docs", "COMMITS ONLY HERE"),
+        ("/other-tree", "WORKTREE  tree-work"),
     ] {
         select(&mut terminal, row);
         let selected = terminal.selected();
@@ -469,6 +494,37 @@ fn left_returns_to_the_row_that_was_opened() {
         terminal.wait_for(inside);
         terminal.press(key::LEFT);
         terminal.wait_for("WORKTREES");
+        assert_eq!(terminal.selected(), selected);
+    }
+}
+
+/// The rows differ only in their counts, so the lower one is reached by its section.
+#[test]
+fn a_path_that_is_committed_and_changed_again_opens_from_either_row() {
+    let fixture = Fixture::new();
+    let mut terminal = fixture.open();
+    select(&mut terminal, "/other-tree");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("CHANGED SINCE MAIN");
+
+    for (tabs, counts, inside, elsewhere) in [
+        (0, "+1 −0", "only on disk", "in the commit"),
+        (2, "+2 −0", "in the commit", "only on disk"),
+    ] {
+        terminal.press("g");
+        for _ in 0..tabs {
+            terminal.press(key::TAB);
+        }
+        terminal.wait_until("the row of the file", |page| {
+            let selected = page.lines().find(|line| line.contains('▎'));
+            selected.is_some_and(|line| line.contains("src/lib.rs") && line.contains(counts))
+        });
+        let selected = terminal.selected();
+        terminal.press(key::RIGHT);
+        terminal.wait_for(inside);
+        assert!(!terminal.text().contains(elsewhere), "{}", terminal.text());
+        terminal.press(key::LEFT);
+        terminal.wait_for("CHANGED SINCE MAIN");
         assert_eq!(terminal.selected(), selected);
     }
 }

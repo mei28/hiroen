@@ -138,7 +138,8 @@ pub enum Standing {
     /// Its tip is an ancestor of the base. A squash merge does not show here.
     Merged,
     Diverged(Divergence),
-    /// The repository has no branch hiroen takes as the base.
+    /// There is nothing to compare: the repository has no branch hiroen takes as the base, or
+    /// the worktree has no commit yet.
     NoBase,
 }
 
@@ -217,6 +218,17 @@ pub enum WorktreeState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorktreeDetail {
+    pub path: PathBuf,
+    /// None when its HEAD is detached.
+    pub branch: Option<String>,
+    /// As in the overview, for the files of this worktree.
+    pub changes: Vec<ChangedFile>,
+    /// Of its last commit.
+    pub lineage: Lineage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Overview {
     /// The one hiroen was opened in. HEAD and the changes are those of this work tree.
     pub work_tree: PathBuf,
@@ -270,6 +282,8 @@ pub enum Query {
     Commit(Sha),
     /// A local branch, by name.
     Branch(String),
+    /// A worktree, by its path in the overview.
+    Worktree(PathBuf),
     Diff(DiffTarget),
 }
 
@@ -279,6 +293,7 @@ pub enum Answer {
     History(Vec<Commit>),
     Commit(CommitDetail),
     Branch(BranchDetail),
+    Worktree(WorktreeDetail),
     Diff(Patch),
 }
 

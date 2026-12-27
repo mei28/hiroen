@@ -14,8 +14,8 @@ use hiroen::{
     },
     git::GitError,
     model::{
-        Answer, ChangeKind, Churn, Head, LineKind, Overview, Patch, Query, RepoPath, Standing,
-        Syntax, SyntaxSpans, Worktree, WorktreeState,
+        Answer, ChangeKind, Churn, DiffRange, DiffTarget, Head, LineKind, Lineage, Overview, Patch,
+        Query, RepoPath, Standing, Syntax, SyntaxSpans, Worktree, WorktreeState,
     },
     theme::Tint,
 };
@@ -314,13 +314,303 @@ fn the_base_branch_and_the_last_commit_row_open_a_history() {
     assert!(lines[29].ends_with("43%"), "26 of 60 rows: {lines:#?}");
 }
 
+/// The screen of the contract.
 #[test]
-fn a_worktree_says_that_switching_comes_later() {
+fn a_diverged_worktree_shows_its_changes_above_what_its_branch_shows() {
+    let mut world = World::new();
+    world.repository = "ryokan";
+    world.overview.worktrees[2].path = "/home/mei/ryokan-tea".into();
+    world.overview.worktrees[2].branch = Some("tea-corner".into());
+    let mut session = Session::open(world, 70, 13);
+    session.press_all([Last, Open]);
+    assert_screen(
+        session.lines(),
+        screen(
+            70,
+            "
+  ryokan › WORKTREE  tea-corner   ~/ryokan-tea   ↑2 ↓2  from main
+───
+  CHANGES 1
+▎   M  src/tea.rs ‖ +1 −0
+
+  COMMITS ONLY HERE 2
+    ● feat(tea): choose the leaves ‖ 07d7601   18h
+    ● feat(tea): set out two cups ‖ 1ffd124    3d
+
+  CHANGED SINCE MAIN
+    A  src/tea.rs ‖ +2 −0
+───
+  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+        ),
+    );
+}
+
+/// The lineage of a worktree that adds nothing to the base.
+fn in_the_base(standing: Standing) -> Lineage {
+    Lineage {
+        standing,
+        since_base: None,
+        ..lineage()
+    }
+}
+
+#[test]
+fn a_merged_worktree_says_so_and_shows_its_history_below_its_changes() {
+    let mut world = World::new();
+    world.lineage = in_the_base(Standing::Merged);
+    let mut session = Session::open(world, 100, 10);
+    session.press_all([Last, Up, Open]);
+    assert_screen(
+        session.lines(),
+        screen(
+            100,
+            "
+  dotfiles › WORKTREE  i12-yazi-float   ~/dotfiles/.bonsai/i12-yazi-float   merged into main
+───
+  CHANGES 1
+▎   M  src/tea.rs ‖ +1 −0
+
+  ALREADY IN MAIN
+    ● feat(tea): choose the leaves ‖ 07d7601   18h
+    ● feat(tea): set out two cups ‖ 1ffd124    3d
+───
+  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+        ),
+    );
+}
+
+#[test]
+fn the_worktree_of_the_base_has_a_heading_above_its_history() {
+    let mut world = World::new();
+    world.lineage = in_the_base(Standing::Base);
+    let worktrees = &mut world.overview.worktrees;
+    worktrees.swap(0, 1);
+    worktrees[0].current = true;
+    worktrees[1].current = false;
+    let mut session = Session::open(world, 100, 10);
+    session.press_all([Last, Up, Open]);
+    assert_screen(
+        session.lines(),
+        screen(
+            100,
+            "
+  dotfiles › WORKTREE  main   ~/dotfiles
+───
+  CHANGES 1
+▎   M  src/tea.rs ‖ +1 −0
+
+  COMMITS 2
+    ● feat(tea): choose the leaves ‖ 07d7601   18h
+    ● feat(tea): set out two cups ‖ 1ffd124    3d
+───
+  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+        ),
+    );
+    session.press(NextGroup);
+    assert!(session.selected().contains("choose the leaves"));
+}
+
+#[test]
+fn the_worktree_hiroen_was_opened_in_opens_like_any_other() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([NextGroup, NextGroup, NextGroup]);
+    assert!(session.selected().starts_with("● main  ~/dotfiles"));
+    session.press(Open);
+    session.resize(100, 18);
+    assert_screen(
+        session.lines(),
+        screen(
+            100,
+            "
+  dotfiles › WORKTREE  main   ~/dotfiles   ↑2 ↓2  from main
+───
+  CHANGES 6
+▎   M  .config/nix/pkgs/rex-explorer-float.patch ‖ +235 −17
+    M● .config/nix/pkgs/rex-explorer.nix ‖ +2 −1
+    M  .config/rex/explorer.lua ‖ +4 −1
+    M  .config/rex/float.lua ‖ +37 −11
+    M  docs/rex.md ‖ +7 −1
+    +  .config/rex/git.lua ‖ +21 −0
+
+  COMMITS ONLY HERE 2
+    ● feat(tea): choose the leaves ‖ 07d7601   18h
+    ● feat(tea): set out two cups ‖ 1ffd124    3d
+
+  CHANGED SINCE MAIN
+    A  src/tea.rs ‖ +2 −0
+───
+  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+        ),
+    );
+}
+
+#[test]
+fn a_detached_worktree_is_called_so_and_shows_what_led_to_its_commit() {
+    let mut world = World::new();
+    world.overview.worktrees[2].branch = None;
+    let mut session = Session::open(world, 100, 13);
+    session.press_all([Last, Open]);
+    assert_screen(
+        session.lines(),
+        screen(
+            100,
+            "
+  dotfiles › WORKTREE  detached   ~/dotfiles/.bonsai/i13-herdrex-trial   ↑2 ↓2  from main
+───
+  CHANGES 1
+▎   M  src/tea.rs ‖ +1 −0
+
+  COMMITS ONLY HERE 2
+    ● feat(tea): choose the leaves ‖ 07d7601   18h
+    ● feat(tea): set out two cups ‖ 1ffd124    3d
+
+  CHANGED SINCE MAIN
+    A  src/tea.rs ‖ +2 −0
+───
+  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+        ),
+    );
+}
+
+#[test]
+fn a_worktree_without_changes_keeps_the_heading_and_selects_its_last_commit() {
+    let mut world = World::new();
+    world.elsewhere = vec![];
+    let mut session = Session::open(world, 100, 12);
+    session.press_all([Last, Open]);
+    assert_screen(
+        session.lines(),
+        screen(
+            100,
+            "
+  dotfiles › WORKTREE  i13-herdrex-trial   ~/dotfiles/.bonsai/i13-herdrex-trial   ↑2 ↓2  from main
+───
+  CHANGES 0
+
+  COMMITS ONLY HERE 2
+▎   ● feat(tea): choose the leaves ‖ 07d7601   18h
+    ● feat(tea): set out two cups ‖ 1ffd124    3d
+
+  CHANGED SINCE MAIN
+    A  src/tea.rs ‖ +2 −0
+───
+  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+        ),
+    );
+}
+
+#[test]
+fn a_worktree_whose_folder_is_gone_does_not_open_and_says_why() {
+    let mut world = World::new();
+    world.overview.worktrees[2].state = WorktreeState::Missing;
+    let mut session = Session::open(world, 100, 34);
+    session.press(Last);
+    let mut expected = session.lines();
+    session.press(Open);
+    expected[33] = "  This worktree's folder is gone".into();
+    assert_screen(session.lines(), expected);
+}
+
+#[test]
+fn a_worktree_git_could_not_read_does_not_open_and_says_on_one_line_what_git_said() {
+    let mut world = World::new();
+    let reason = "git status: error: bad signature\nfatal: index file corrupt";
+    world.overview.worktrees[2].state = WorktreeState::Failed(reason.into());
+    let mut session = Session::open(world, 100, 34);
+    session.press(Last);
+    let mut expected = session.lines();
+    session.press(Open);
+    expected[33] = "  git status: error: bad signature fatal: index file corrupt".into();
+    assert_screen(session.lines(), expected);
+}
+
+#[test]
+fn a_worktree_that_loads_slowly_shows_its_name_and_its_path() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.hold = true;
+    session.press_all([Last, Open]);
+    session.elapsed = Duration::from_millis(60);
+    let lines = session.lines();
+    assert_eq!(
+        lines[0],
+        "  dotfiles › WORKTREE  i13-herdrex-trial   ~/dotfiles/.bonsai/i13-herdrex-trial"
+    );
+    assert_eq!(lines[2], "    Loading…");
+}
+
+#[test]
+fn a_worktree_that_disappears_while_it_is_open_keeps_its_rows_and_says_what_git_said() {
     let mut session = Session::open(World::new(), 100, 34);
     session.press_all([Last, Open]);
-    let lines = session.lines();
-    assert_eq!(lines[33], "  Switching worktrees comes in version 2");
-    assert!(lines[2].contains("CHANGES"), "the page stays");
+    let mut expected = session.lines();
+    session.world.overview.worktrees[2].state = WorktreeState::Missing;
+    session.refresh();
+    expected[33] = "  git status: fatal: cannot change to \
+         '/home/mei/dotfiles/.bonsai/i13-herdrex-trial': No such file"
+        .into();
+    assert_screen(session.lines(), expected);
+
+    session.press(Back);
+    assert!(session.selected().ends_with("  missing"));
+}
+
+/// The rows of `src/tea.rs` in CHANGES and in CHANGED SINCE MAIN.
+#[test]
+fn a_path_that_is_committed_and_changed_again_is_two_things() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Last, Open]);
+    let changed = DiffRange::Uncommitted {
+        work_tree: "/home/mei/dotfiles/.bonsai/i13-herdrex-trial".into(),
+    };
+    let committed = DiffRange::Between {
+        old: sha("cafe"),
+        new: sha("b"),
+    };
+    for (tabs, row, range, inside, elsewhere, tip) in [
+        (0, "M  src/tea.rs", changed, "120;", "cups", sha("a")),
+        (2, "A  src/tea.rs", committed, "cups", "120;", sha("b")),
+    ] {
+        session.press(First);
+        session.press_all(vec![NextGroup; tabs]);
+        let pressed = session.selected();
+        assert!(pressed.starts_with(row), "{pressed}");
+        // A new commit moves the tip, and the row still stands for the same file.
+        session.world.lineage.since_base.as_mut().unwrap().tip = tip;
+        session.refresh();
+        assert_eq!(session.selected(), pressed, "after a refresh");
+
+        session.hold = true;
+        session.press(Open);
+        let target = DiffTarget {
+            path: RepoPath::new("src/tea.rs"),
+            old_path: None,
+            range,
+        };
+        assert_eq!(session.held[0].1, Query::Diff(target));
+        session.hold = false;
+        session.answer_held();
+        let lines = session.lines().join("\n");
+        assert!(
+            lines.contains(inside) && !lines.contains(elsewhere),
+            "{lines}"
+        );
+        session.press(Back);
+        assert_eq!(session.selected(), pressed, "after going back");
+    }
+}
+
+#[test]
+fn copy_on_a_worktree_takes_the_path_inside_it_and_the_whole_name_of_a_commit() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Last, Open]);
+    let mut copied = vec![];
+    for _ in 0..3 {
+        copied.extend(session.press(Copy));
+        session.press(NextGroup);
+    }
+    let commit = sha("07d7601");
+    let expected = ["src/tea.rs", commit.as_str(), "src/tea.rs"];
+    assert_eq!(copied, expected.map(|text| Effect::Copy(text.into())));
 }
 
 #[test]
@@ -635,7 +925,7 @@ fn a_refresh_ends_even_if_its_page_was_closed() {
 #[test]
 fn a_refresh_reloads_only_pages_whose_answer_can_change() {
     // The way to each page, and whether git may answer it differently the next time.
-    let ways: [(&[Action], bool); 7] = [
+    let ways: [(&[Action], bool); 10] = [
         (&[Open], true),
         (&[Down, Down, Down, Down, Down, Open], true),
         (&[NextGroup, NextGroup, Up, Open], true),
@@ -648,6 +938,9 @@ fn a_refresh_reloads_only_pages_whose_answer_can_change() {
             ],
             false,
         ),
+        (&[Last, Open], true),
+        (&[Last, Open, Open], true),
+        (&[Last, Open, NextGroup, NextGroup, Open], false),
     ];
     for (way, can_change) in ways {
         let mut session = Session::open(World::new(), 100, 34);
@@ -680,7 +973,7 @@ const EVERY_ACTION: [Action; 16] = [
 ];
 
 /// The way from the overview to one page of each kind.
-const EVERY_PAGE: [&[Action]; 9] = [
+const EVERY_PAGE: [&[Action]; 12] = [
     &[],
     &[Open],
     &[NextGroup, Open],
@@ -690,6 +983,9 @@ const EVERY_PAGE: [&[Action]; 9] = [
     &[NextGroup, NextGroup, Down, Open],
     &[NextGroup, NextGroup, Down, Down, Down, Open],
     &[NextGroup, NextGroup, Down, Down, Down, Open, Last, Open],
+    &[Last, Open],
+    &[Last, Open, Open],
+    &[Last, Open, Last, Open],
 ];
 
 #[test]

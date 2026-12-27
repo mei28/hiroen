@@ -10,7 +10,8 @@ use crate::{
     model::{
         Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail, DiffRange,
         DiffTarget, Divergence, Head, LineKind, Lineage, Overview, Patch, PatchLine, Query,
-        RefLabel, RepoPath, Sha, Standing, SyntaxSpans, Timestamp, Worktree, WorktreeState,
+        RefLabel, RepoPath, Sha, Standing, SyntaxSpans, Timestamp, Worktree, WorktreeDetail,
+        WorktreeState,
     },
     text,
     theme::{Role, Tint},
@@ -480,7 +481,7 @@ fn lineage_rows(lineage: &Lineage, now: Timestamp) -> Vec<Row> {
 }
 
 fn worktree_row(worktree: &Worktree, home: Option<&Path>, now: Timestamp) -> Row {
-    let name = worktree.branch.as_deref().unwrap_or("detached");
+    let name = worktree_name(worktree.branch.as_deref());
     let left = vec![
         if worktree.current {
             Span::new(Role::Current, format!("  ● {name}"))
@@ -489,23 +490,73 @@ fn worktree_row(worktree: &Worktree, home: Option<&Path>, now: Timestamp) -> Row
         },
         Span::new(Role::Dim, format!("  {}", short_path(&worktree.path, home))),
     ];
-    let right = match &worktree.state {
+    let (right, open) = match &worktree.state {
         WorktreeState::Ready {
             changes,
             divergence,
             time,
-        } => ready_worktree(*changes, *divergence, *time, now),
-        WorktreeState::Missing => vec![Span::new(Role::Error, "missing")],
-        WorktreeState::Failed(message) => vec![Span::new(Role::Error, message)],
+        } => (
+            ready_worktree(*changes, *divergence, *time, now),
+            Open::Page {
+                query: Query::Worktree(worktree.path.clone()),
+                header: worktree_header(name, &worktree.path, home, vec![]),
+            },
+        ),
+        WorktreeState::Missing => (
+            vec![Span::new(Role::Error, "missing")],
+            Open::Say("This worktree's folder is gone".into()),
+        ),
+        WorktreeState::Failed(message) => (
+            vec![Span::new(Role::Error, message)],
+            Open::Say(text::one_line(message)),
+        ),
     };
     Row {
         right,
         kind: Kind::Item(Item {
             id: RowId::Worktree(worktree.path.clone()),
-            open: Some(Open::Say("Switching worktrees comes in version 2".into())),
+            open: Some(open),
             copy: Some(worktree.path.to_string_lossy().into_owned()),
         }),
         ..Row::text(left)
+    }
+}
+
+fn worktree_name(branch: Option<&str>) -> &str {
+    branch.unwrap_or("detached")
+}
+
+/// `standing` is empty while the page is loading.
+fn worktree_header(name: &str, path: &Path, home: Option<&Path>, standing: Vec<Span>) -> Vec<Span> {
+    let path = Span::new(Role::Dim, short_path(path, home));
+    let mut note = vec![path];
+    if !standing.is_empty() {
+        note.push(Span::new(Role::Plain, "   "));
+        note.extend(standing);
+    }
+    header(format!("WORKTREE  {name}"), note)
+}
+
+/// The changes of the worktree, then what the page of its branch shows.
+pub fn worktree(detail: &WorktreeDetail, home: Option<&Path>, now: Timestamp) -> Page {
+    let WorktreeDetail {
+        path,
+        branch,
+        changes,
+        lineage,
+    } = detail;
+    let standing = standing_note(lineage.standing, lineage.base.as_deref());
+    let mut rows = change_rows(changes, path);
+    rows.push(Row::blank());
+    // Below the changes the history of the base needs a heading, unlike on the base's own page:
+    // without one the commits would read as changes, and Tab would not go to them.
+    if lineage.standing == Standing::Base {
+        rows.push(Row::heading("COMMITS", Some(lineage.commits.len())));
+    }
+    rows.extend(lineage_rows(lineage, now));
+    Page {
+        header: worktree_header(worktree_name(branch.as_deref()), path, home, standing),
+        rows,
     }
 }
 

@@ -228,10 +228,50 @@ pub fn patch() -> Patch {
     }
 }
 
+/// The way to the last commit of a worktree that has diverged.
+pub fn lineage() -> Lineage {
+    Lineage {
+        standing: diverged(2, 2),
+        base: Some("main".into()),
+        commits: vec![
+            commit("07d7601", 18 * HOUR, "feat(tea): choose the leaves"),
+            commit("1ffd124", 3 * DAY, "feat(tea): set out two cups"),
+        ],
+        since_base: Some(SinceBase {
+            merge_base: sha("cafe"),
+            tip: sha("07d7601"),
+            files: vec![file("src/tea.rs", ChangeKind::Added, 2, 0)],
+        }),
+    }
+}
+
+/// A patch that shares no line with [`patch`].
+pub fn patch_between() -> Patch {
+    Patch {
+        hunks: vec![Hunk {
+            new_start: 1,
+            context: String::new(),
+            lines: vec![
+                line(LineKind::Added, 1, 1, "cups.set_out(2);"),
+                line(LineKind::Added, 1, 2, "leaves.choose();"),
+            ],
+        }],
+        ..Patch::default()
+    }
+}
+
 /// What git would answer. A test changes `overview`, `patch` or `failure` and refreshes.
 pub struct World {
+    /// Its name in the header.
+    pub repository: &'static str,
     pub overview: Overview,
+    /// The changes of every worktree but the current one.
+    pub elsewhere: Vec<ChangedFile>,
+    /// Of every worktree.
+    pub lineage: Lineage,
     pub patch: Patch,
+    /// Between two commits that are not a commit and its parent.
+    pub patch_between: Patch,
     /// The body and the files of every commit.
     pub message: String,
     pub files: Vec<ChangedFile>,
@@ -241,8 +281,12 @@ pub struct World {
 impl World {
     pub fn new() -> Self {
         Self {
+            repository: "dotfiles",
             overview: overview(),
+            elsewhere: vec![file("src/tea.rs", ChangeKind::Modified, 1, 0)],
+            lineage: lineage(),
             patch: patch(),
+            patch_between: patch_between(),
             message: "Each arrow key started four commands.\n\nThe patch drops both.".into(),
             files: vec![
                 file(".config/rex/float.lua", ChangeKind::Modified, 37, 11),
@@ -298,7 +342,32 @@ impl World {
                     },
                 })
             }
-            Query::Diff(_) => Answer::Diff(self.patch.clone()),
+            Query::Worktree(path) => {
+                let mut worktrees = self.overview.worktrees.iter();
+                let worktree = worktrees.find(|worktree| worktree.path == *path).unwrap();
+                if worktree.state == WorktreeState::Missing {
+                    let path = path.display();
+                    return Err(GitError::Failed {
+                        command: "status".into(),
+                        message: format!("fatal: cannot change to '{path}': No such file"),
+                    });
+                }
+                let changes = if worktree.current {
+                    &self.overview.changes
+                } else {
+                    &self.elsewhere
+                };
+                Answer::Worktree(WorktreeDetail {
+                    path: path.clone(),
+                    branch: worktree.branch.clone(),
+                    changes: changes.clone(),
+                    lineage: self.lineage.clone(),
+                })
+            }
+            Query::Diff(target) => Answer::Diff(match target.range {
+                DiffRange::Between { .. } => self.patch_between.clone(),
+                _ => self.patch.clone(),
+            }),
         })
     }
 }

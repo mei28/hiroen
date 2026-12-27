@@ -451,7 +451,7 @@ impl Page {
             return true;
         }
         match &self.query {
-            Query::Overview | Query::History | Query::Branch(_) => true,
+            Query::Overview | Query::History | Query::Branch(_) | Query::Worktree(_) => true,
             Query::Commit(_) => false,
             Query::Diff(target) => match target.range {
                 DiffRange::Uncommitted { .. } | DiffRange::Untracked { .. } => true,
@@ -476,6 +476,7 @@ impl Page {
             (Query::Overview, Answer::Overview(overview)) => rows::overview(&overview, home, now),
             (Query::Commit(_), Answer::Commit(detail)) => rows::commit(&detail, now),
             (Query::Branch(_), Answer::Branch(detail)) => rows::branch(&detail, now),
+            (Query::Worktree(_), Answer::Worktree(detail)) => rows::worktree(&detail, home, now),
             (Query::History, Answer::History(commits)) => rows::Page {
                 header: mem::take(&mut self.header),
                 rows: rows::history(&commits, now),

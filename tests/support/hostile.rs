@@ -311,6 +311,8 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
                 left.extend(uncommitted(&overview.changes, &overview.work_tree));
                 let branches = overview.branches.iter();
                 left.extend(branches.map(|branch| Query::Branch(branch.name.clone())));
+                let worktrees = overview.worktrees.iter();
+                left.extend(worktrees.map(|worktree| Query::Worktree(worktree.path.clone())));
             }
             Ok(Answer::History(commits)) => {
                 left.extend(
@@ -324,6 +326,10 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
                 left.extend(detail.files.iter().map(|file| diff(file, range.clone())));
             }
             Ok(Answer::Branch(detail)) => left.extend(since_base(&detail.lineage)),
+            Ok(Answer::Worktree(detail)) => {
+                left.extend(uncommitted(&detail.changes, &detail.path));
+                left.extend(since_base(&detail.lineage));
+            }
             Ok(Answer::Diff(_)) | Err(_) => {}
         }
         answers.push((query, answer));

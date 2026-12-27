@@ -89,7 +89,7 @@ impl Past {
         })
     }
 
-    fn standing(&self, branch: &Ref) -> Standing {
+    pub(super) fn standing(&self, branch: &Ref) -> Standing {
         if self.base.as_ref() == Some(&branch.name) {
             return Standing::Base;
         }

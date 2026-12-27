@@ -3,13 +3,15 @@
 use std::{collections::HashMap, path::Path, sync::Mutex, thread};
 
 use super::{
-    GitError, ask,
+    GitError, Repository, ask, changes,
     command::Read,
-    joined, lock,
-    parse::{self, ListedWorktree},
+    history, joined, lock,
+    parse::{self, ListedWorktree, Status},
     past::Past,
 };
-use crate::model::{Divergence, Sha, Timestamp, Worktree, WorktreeState};
+use crate::model::{
+    Divergence, Lineage, Sha, Standing, Timestamp, Worktree, WorktreeDetail, WorktreeState,
+};
 
 pub(super) struct Found {
     listed: ListedWorktree,
@@ -154,4 +156,44 @@ impl DetachedPositions {
         lock(&self.0).insert(key, position);
         Ok(position)
     }
+}
+
+/// One worktree with its changes and what led to its last commit.
+pub(super) fn detail(repository: &Repository, path: &Path) -> Result<WorktreeDetail, GitError> {
+    let (current, past) = thread::scope(|scope| {
+        let past = scope.spawn(|| repository.past());
+        (changes::read(path), joined(past))
+    });
+    let (status, changes) = current?;
+    let past = past?;
+    Ok(WorktreeDetail {
+        path: path.to_owned(),
+        lineage: lineage(repository, &past, &status)?,
+        branch: status.branch,
+        changes,
+    })
+}
+
+/// Of its branch, as on the page of that branch, or of HEAD when it is detached.
+fn lineage(repository: &Repository, past: &Past, status: &Status) -> Result<Lineage, GitError> {
+    let top_level = repository.top_level();
+    let branch = status.branch.as_ref();
+    let branch = branch.and_then(|name| past.refs.branch(name));
+    let (tip, standing) = match (branch, &status.head) {
+        (Some(branch), _) => (&branch.target, past.standing(branch)),
+        (None, Some(head)) => {
+            let (divergence, _) = repository.detached.position(top_level, past, head)?;
+            (head, Standing::from_divergence(divergence))
+        }
+        (None, None) => {
+            let base = past.refs.base();
+            return Ok(Lineage {
+                standing: Standing::NoBase,
+                base: base.map(|base| base.short_name().to_owned()),
+                commits: Vec::new(),
+                since_base: None,
+            });
+        }
+    };
+    history::lineage(top_level, past, tip, standing)
 }

@@ -39,7 +39,12 @@ impl Session {
             unix: NOW,
         };
         Self {
-            app: App::new("dotfiles", Some("/home/mei".into()), ui::body(area), now),
+            app: App::new(
+                world.repository,
+                Some("/home/mei".into()),
+                ui::body(area),
+                now,
+            ),
             world,
             terminal: Terminal::new(TestBackend::new(width, height)).unwrap(),
             start,

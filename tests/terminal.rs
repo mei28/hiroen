@@ -70,7 +70,7 @@ impl Terminal {
         let hiroen = thread::spawn(move || {
             let world = World::new();
             let setup = Setup {
-                repository: "dotfiles".into(),
+                repository: world.repository.into(),
                 home: Some("/home/mei".into()),
                 shows_rgb,
             };

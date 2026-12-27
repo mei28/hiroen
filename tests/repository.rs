@@ -12,8 +12,9 @@ use hiroen::{
     git::{GitError, Repository},
     model::{
         Answer, Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail,
-        DiffRange, DiffTarget, Divergence, Head, LineKind, Overview, Patch, Query, RECENT_COMMITS,
-        RefLabel, RepoPath, Sha, SinceBase, Standing, Worktree, WorktreeState,
+        DiffRange, DiffTarget, Divergence, Head, LineKind, Lineage, Overview, Patch, Query,
+        RECENT_COMMITS, RefLabel, RepoPath, Sha, SinceBase, Standing, Worktree, WorktreeDetail,
+        WorktreeState,
     },
 };
 use support::{
@@ -46,6 +47,13 @@ fn commit_detail(repository: &Repository, sha: &Sha) -> CommitDetail {
 fn branch_detail(repository: &Repository, name: &str) -> BranchDetail {
     match repository.answer(&Query::Branch(name.to_owned())).unwrap() {
         Answer::Branch(detail) => detail,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn worktree_detail(repository: &Repository, path: &Path) -> WorktreeDetail {
+    match repository.answer(&Query::Worktree(path.into())).unwrap() {
+        Answer::Worktree(detail) => detail,
         other => panic!("{other:?}"),
     }
 }
@@ -1016,6 +1024,317 @@ fn shows_the_whole_history_of_a_branch_without_a_base() {
     assert_eq!(
         repository.answer(&Query::Branch("main".to_owned())),
         Err(GitError::NoSuchBranch("main".to_owned()))
+    );
+}
+
+/// Adds a worktree beside the repository and returns its path.
+fn add_worktree(fixture: &Fixture, name: &str, options: &[&str]) -> PathBuf {
+    let path = format!("../{name}");
+    let add = ["worktree", "add", "--quiet"];
+    fixture.git(&[&add, options, &[path.as_str()]].concat());
+    fixture.outside().join(name)
+}
+
+#[test]
+fn shows_a_worktree_without_a_commit() {
+    let fixture = Fixture::new();
+    fixture.commit("始まり");
+    let new = add_worktree(&fixture, "new", &["--orphan", "-b", "pages"]);
+
+    assert_eq!(
+        worktree_detail(&fixture.open(), &new),
+        WorktreeDetail {
+            path: new,
+            branch: Some("pages".to_owned()),
+            changes: vec![],
+            lineage: Lineage {
+                standing: Standing::NoBase,
+                base: Some("main".to_owned()),
+                commits: vec![],
+                since_base: None,
+            },
+        }
+    );
+}
+
+/// Commits everything in a work tree beside the repository.
+fn commit_in(fixture: &Fixture, tree: &Path, message: &str) -> Sha {
+    for arguments in [
+        &["add", "--all"][..],
+        &["commit", "--quiet", "--allow-empty", "--message", message],
+    ] {
+        assert!(fixture.git_in(tree, arguments).status.success());
+    }
+    let head = fixture.git_in(tree, &["rev-parse", "HEAD"]).stdout;
+    Sha::new(String::from_utf8(head).unwrap().trim_end())
+}
+
+#[test]
+fn shows_the_changes_of_a_diverged_worktree_and_what_it_has_that_the_base_does_not() {
+    let fixture = Fixture::new();
+    fixture.write("shared", "1\n2\n3\n");
+    let fork = fixture.commit("始まり");
+    let tree = add_worktree(&fixture, "作業 木", &["-b", "作業"]);
+    fs::write(tree.join("shared"), "0\n1\n2\n3\n").unwrap();
+    let tip = commit_in(&fixture, &tree, "一");
+    fs::write(tree.join("shared"), "0\n1\n2\n3\n4\n5\n").unwrap();
+    fs::write(tree.join("staged"), "staged\n").unwrap();
+    assert!(fixture.git_in(&tree, &["add", "staged"]).status.success());
+    fs::write(tree.join("new"), "new\n").unwrap();
+    fixture.write("only-in-main", "");
+    fixture.commit("main");
+    fixture.write("shared", "changed in main\n");
+    let repository = fixture.open();
+
+    let detail = worktree_detail(&repository, &tree);
+
+    assert_eq!(detail.path, tree);
+    assert_eq!(detail.branch.as_deref(), Some("作業"));
+    assert_eq!(
+        detail.changes,
+        [
+            change(ChangeKind::Modified, "shared", lines(2, 0)),
+            staged(change(ChangeKind::Added, "staged", lines(1, 0))),
+            change(ChangeKind::Untracked, "new", lines(1, 0)),
+        ]
+    );
+    let divergence = Divergence {
+        ahead: 1,
+        behind: 1,
+    };
+    assert_eq!(detail.lineage.standing, Standing::Diverged(divergence));
+    assert_eq!(subjects(&detail.lineage.commits), ["一"]);
+    assert_eq!(
+        detail.lineage.since_base,
+        Some(SinceBase {
+            merge_base: fork,
+            tip,
+            files: vec![change(ChangeKind::Modified, "shared", lines(1, 0))],
+        })
+    );
+    assert_eq!(
+        detail.lineage,
+        branch_detail(&repository, "作業").lineage,
+        "the same as on the page of its branch"
+    );
+}
+
+#[test]
+fn shows_the_worktree_it_was_opened_in_like_any_other() {
+    let fixture = Fixture::new();
+    fixture.write("file", "1\n");
+    fixture.commit("始まり");
+    let here = add_worktree(&fixture, "here", &["-b", "作業"]);
+    commit_in(&fixture, &here, "一");
+    fs::write(here.join("file"), "2\n").unwrap();
+    fs::write(here.join("new"), "").unwrap();
+    let repository = Repository::discover(&here).unwrap();
+    let overview = overview(&repository);
+    assert!(overview.worktrees[0].current);
+
+    let detail = worktree_detail(&repository, &overview.worktrees[0].path);
+
+    assert_eq!(
+        detail.changes,
+        [
+            change(ChangeKind::Modified, "file", lines(1, 1)),
+            change(ChangeKind::Untracked, "new", lines(0, 0)),
+        ]
+    );
+    assert_eq!(detail.changes, overview.changes);
+    assert_eq!(detail.branch.as_deref(), Some("作業"));
+    assert_eq!(subjects(&detail.lineage.commits), ["一"]);
+}
+
+#[test]
+fn shows_the_whole_history_of_the_worktree_that_holds_the_base() {
+    let fixture = Fixture::new();
+    fixture.commit("始まり");
+    let elsewhere = add_worktree(&fixture, "elsewhere", &["-b", "作業"]);
+    commit_in(&fixture, &elsewhere, "elsewhere");
+    fixture.commit("main");
+    fixture.write("new", "1\n");
+    let repository = Repository::discover(&elsewhere).unwrap();
+
+    let detail = worktree_detail(&repository, &fixture.root());
+
+    assert_eq!(detail.branch.as_deref(), Some("main"));
+    assert_eq!(
+        detail.changes,
+        [change(ChangeKind::Untracked, "new", lines(1, 0))]
+    );
+    assert_eq!(detail.lineage.standing, Standing::Base);
+    assert_eq!(subjects(&detail.lineage.commits), ["main", "始まり"]);
+    assert_eq!(detail.lineage.since_base, None);
+}
+
+#[test]
+fn shows_the_whole_history_of_a_merged_worktree() {
+    let fixture = Fixture::new();
+    fixture.commit("始まり");
+    let done = add_worktree(&fixture, "done", &["-b", "済み"]);
+    commit_in(&fixture, &done, "done");
+    fixture.git(&["merge", "--quiet", "済み"]);
+    fixture.commit("main");
+
+    let detail = worktree_detail(&fixture.open(), &done);
+
+    assert_eq!(detail.branch.as_deref(), Some("済み"));
+    assert_eq!(detail.lineage.standing, Standing::Merged);
+    assert_eq!(detail.lineage.base.as_deref(), Some("main"));
+    assert_eq!(subjects(&detail.lineage.commits), ["done", "始まり"]);
+    assert_eq!(detail.lineage.since_base, None);
+}
+
+#[test]
+fn shows_a_worktree_without_changes_although_the_one_it_is_asked_from_has_some() {
+    let fixture = Fixture::new();
+    let fork = fixture.commit("始まり");
+    let clean = add_worktree(&fixture, "clean", &["-b", "作業"]);
+    fs::write(clean.join("file"), "1\n").unwrap();
+    let tip = commit_in(&fixture, &clean, "一");
+    fixture.write("file", "changed in main\n");
+
+    let detail = worktree_detail(&fixture.open(), &clean);
+
+    assert_eq!(detail.changes, []);
+    let divergence = Divergence {
+        ahead: 1,
+        behind: 0,
+    };
+    assert_eq!(detail.lineage.standing, Standing::Diverged(divergence));
+    assert_eq!(subjects(&detail.lineage.commits), ["一"]);
+    assert_eq!(
+        detail.lineage.since_base,
+        Some(SinceBase {
+            merge_base: fork,
+            tip,
+            files: vec![change(ChangeKind::Added, "file", lines(1, 0))],
+        })
+    );
+}
+
+#[test]
+fn shows_what_led_to_the_commit_of_a_detached_worktree() {
+    let fixture = Fixture::new();
+    let fork = fixture.commit("始まり");
+    let detached = add_worktree(&fixture, "detached", &["--detach"]);
+    fixture.commit("main");
+    let repository = fixture.open();
+
+    let on_the_base = worktree_detail(&repository, &detached);
+    assert_eq!(on_the_base.branch, None);
+    assert_eq!(on_the_base.lineage.standing, Standing::Merged);
+    assert_eq!(subjects(&on_the_base.lineage.commits), ["始まり"]);
+
+    fs::write(detached.join("file"), "1\n").unwrap();
+    let tip = commit_in(&fixture, &detached, "一");
+    let lineage = worktree_detail(&repository, &detached).lineage;
+    let divergence = Divergence {
+        ahead: 1,
+        behind: 1,
+    };
+    assert_eq!(lineage.standing, Standing::Diverged(divergence));
+    assert_eq!(lineage.base.as_deref(), Some("main"));
+    assert_eq!(subjects(&lineage.commits), ["一"]);
+    assert_eq!(
+        lineage.since_base,
+        Some(SinceBase {
+            merge_base: fork,
+            tip,
+            files: vec![change(ChangeKind::Added, "file", lines(1, 0))],
+        })
+    );
+}
+
+#[test]
+fn says_that_the_folder_of_a_worktree_is_gone() {
+    let fixture = Fixture::new();
+    fixture.commit("始まり");
+    let gone = add_worktree(&fixture, "gone", &["-b", "作業"]);
+    let repository = fixture.open();
+    fs::remove_dir_all(&gone).unwrap();
+
+    assert_eq!(
+        overview(&repository).worktrees[1].state,
+        WorktreeState::Missing
+    );
+    let answer = repository.answer(&Query::Worktree(gone));
+    let Err(GitError::Failed { message, .. }) = answer else {
+        panic!("a folder that is gone was read: {answer:#?}");
+    };
+    assert!(message.contains("No such file or directory"), "{message}");
+}
+
+/// `git worktree list` notices the missing `.git` file, but not of a locked worktree.
+#[test]
+fn does_not_answer_for_the_repository_around_another_worktree_that_lost_its_own() {
+    let fixture = Fixture::new();
+    fixture.write("file", "1\n");
+    fixture.commit("始まり");
+    fixture.git(&["worktree", "add", "--quiet", "--lock", ".trees/x"]);
+    fixture.write("file", "changed around it\n");
+    let nested = fixture.root().join(".trees/x");
+    let repository = fixture.open();
+    assert_eq!(worktree_detail(&repository, &nested).changes, []);
+    fs::remove_file(nested.join(".git")).unwrap();
+
+    let diff = Query::Diff(DiffTarget {
+        path: RepoPath::new("file"),
+        old_path: None,
+        range: DiffRange::Uncommitted {
+            work_tree: nested.clone(),
+        },
+    });
+    for query in [Query::Worktree(nested), diff] {
+        let answer = repository.answer(&query);
+        let Err(GitError::Failed { message, .. }) = answer else {
+            panic!("the repository around it was read: {answer:#?}");
+        };
+        assert!(message.contains("not a git repository"), "{message}");
+    }
+    let listed = &overview(&repository).worktrees[1].state;
+    let WorktreeState::Failed(reason) = listed else {
+        panic!("the repository around it was read: {listed:?}");
+    };
+    assert!(reason.contains("not a git repository"), "{reason}");
+}
+
+#[test]
+fn reads_a_diff_in_the_work_tree_it_names() {
+    let fixture = Fixture::new();
+    fixture.write("file", "1\n");
+    fixture.commit("始まり");
+    let tree = add_worktree(&fixture, "tree", &["-b", "作業"]);
+    fs::write(tree.join("file"), "1\n2\n").unwrap();
+    commit_in(&fixture, &tree, "一");
+    fs::write(tree.join("file"), "1\n2\nthere\n").unwrap();
+    fs::write(tree.join("new"), "there\n").unwrap();
+    fixture.write("file", "1\nhere\n");
+    fixture.write("new", "here\n");
+    let repository = fixture.open();
+    let detail = worktree_detail(&repository, &tree);
+    let since_base = detail.lineage.since_base.unwrap();
+    let patch = |file, range| written(&diff(&repository, file, range));
+
+    let work_tree = tree.clone();
+    assert_eq!(
+        patch(&detail.changes[0], DiffRange::Uncommitted { work_tree }),
+        [" 1", " 2", "+there"]
+    );
+    let work_tree = tree;
+    assert_eq!(
+        patch(&detail.changes[1], DiffRange::Untracked { work_tree }),
+        ["+there"]
+    );
+    let committed = DiffRange::Between {
+        old: since_base.merge_base,
+        new: since_base.tip,
+    };
+    assert_eq!(patch(&since_base.files[0], committed), [" 1", "+2"]);
+    assert_eq!(
+        patch(&detail.changes[0], uncommitted(&repository)),
+        [" 1", "+here"]
     );
 }
 

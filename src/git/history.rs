@@ -63,7 +63,7 @@ pub(super) fn branch(repository: &Repository, name: &str) -> Result<BranchDetail
 }
 
 /// `standing` is where `tip` stands against the base.
-fn lineage(
+pub(super) fn lineage(
     top_level: &Path,
     past: &Past,
     tip: &Sha,

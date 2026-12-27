@@ -98,6 +98,7 @@ impl Repository {
             Query::History => history::of_head(&self.top_level).map(Answer::History),
             Query::Commit(sha) => history::commit(&self.top_level, sha).map(Answer::Commit),
             Query::Branch(name) => history::branch(self, name).map(Answer::Branch),
+            Query::Worktree(path) => worktrees::detail(self, path).map(Answer::Worktree),
             Query::Diff(target) => diff::read(&self.top_level, target).map(Answer::Diff),
         }
     }
