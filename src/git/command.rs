@@ -125,9 +125,9 @@ const GLOBAL_OPTIONS: [&str; 20] = [
     "status.renames=true",
 ];
 
-/// Inherited `GIT_` variables that say where the configuration is and how far to look for a
-/// repository. All others are dropped: they would point git at another repository, write a
-/// trace file, start a program or change the form of a patch.
+/// Inherited `GIT_` variables that say where the configuration is and how far to look for the
+/// repository at the start. All others are dropped: they would point git at another repository,
+/// write a trace file, start a program or change the form of a patch.
 const KEPT_VARIABLES: [&str; 4] = [
     "GIT_CONFIG",
     "GIT_CEILING_DIRECTORIES",
@@ -387,8 +387,15 @@ fn start(directory: &Path, read: Read) -> Result<Child, GitError> {
             git.env_remove(name);
         }
     }
-    git.envs(VARIABLES)
-        .arg("-C")
+    git.envs(VARIABLES);
+    // These two run where hiroen was started. Every other read runs at the top of a work tree,
+    // whose `.git` can be gone while the folder is still there. git would then answer for a
+    // repository around it. A path with a colon cannot be named here, so there it still does.
+    if !matches!(read, Read::Version | Read::TopLevel) {
+        // git follows a link at the end of `directory` before it takes the `..`.
+        git.env("GIT_CEILING_DIRECTORIES", directory.join(".."));
+    }
+    git.arg("-C")
         .arg(directory)
         .args(GLOBAL_OPTIONS)
         .args(read.arguments())

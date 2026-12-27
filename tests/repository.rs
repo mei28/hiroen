@@ -156,6 +156,24 @@ fn does_not_open_a_repository_without_a_work_tree() {
     assert!(message.contains("must be run in a work tree"), "{message}");
 }
 
+/// The `.git` file can go before the folder, as in the middle of `git worktree remove`.
+#[test]
+fn does_not_answer_for_the_repository_around_a_worktree_that_lost_its_own() {
+    let fixture = Fixture::new();
+    fixture.commit("始まり");
+    fixture.git(&["worktree", "add", "--quiet", ".trees/x"]);
+    let nested = fixture.root().join(".trees/x");
+    let repository = Repository::discover(&nested).unwrap();
+    fs::remove_file(nested.join(".git")).unwrap();
+
+    let answer = repository.answer(&Query::Overview);
+
+    let Err(GitError::Failed { message, .. }) = answer else {
+        panic!("the repository around it was read: {answer:#?}");
+    };
+    assert!(message.contains("not a git repository"), "{message}");
+}
+
 #[test]
 fn does_not_open_with_a_git_that_would_ignore_a_protection() {
     let directory = tempfile::tempdir().unwrap();
