@@ -7,7 +7,6 @@ mod pty;
 
 use std::{
     path::{Path, PathBuf},
-    thread,
     time::{Duration, Instant},
 };
 
@@ -97,7 +96,9 @@ fn hold(directory: &Path) -> Vec<Duration> {
             terminal.settle(Duration::from_millis(100));
             for _ in 0..90 {
                 terminal.press(key::DOWN);
-                thread::sleep(Duration::from_millis(16));
+                // Takes what arrives as a terminal would, or the frames of the whole run would wait
+                // and their processing here would count as lag.
+                terminal.settle(Duration::from_millis(16));
             }
             // A marker no history shows: y names the commit it copied.
             let lag = time(&mut terminal, "y", "Copied");
