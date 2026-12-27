@@ -352,6 +352,8 @@ impl App {
                 vec![]
             }
             Some(Open::Page { query, header }) => {
+                // It can be about a row of the page that is left, such as why it does not open.
+                self.toast = None;
                 let load = self.next_load();
                 let mut page = Page::new(query, header, now);
                 let effect = page.ask(load);

@@ -1252,12 +1252,24 @@ fn says_that_the_folder_of_a_worktree_is_gone() {
     let fixture = Fixture::new();
     fixture.commit("始まり");
     let gone = add_worktree(&fixture, "gone", &["-b", "作業"]);
+    let hollow = add_worktree(&fixture, "hollow", &["-b", "抜け殻"]);
     let repository = fixture.open();
     fs::remove_dir_all(&gone).unwrap();
+    fs::remove_file(hollow.join(".git")).unwrap();
 
+    let [_, listed @ ..] = &overview(&repository).worktrees[..] else {
+        panic!("no worktree is listed");
+    };
+    let listed: Vec<_> = listed
+        .iter()
+        .map(|tree| (&tree.path, &tree.state))
+        .collect();
     assert_eq!(
-        overview(&repository).worktrees[1].state,
-        WorktreeState::Missing
+        listed,
+        [
+            (&gone, &WorktreeState::Missing),
+            (&hollow, &WorktreeState::Missing)
+        ]
     );
     let answer = repository.answer(&Query::Worktree(gone));
     let Err(GitError::Failed { message, .. }) = answer else {

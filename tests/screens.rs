@@ -507,8 +507,22 @@ fn a_worktree_whose_folder_is_gone_does_not_open_and_says_why() {
     session.press(Last);
     let mut expected = session.lines();
     session.press(Open);
-    expected[33] = "  This worktree's folder is gone".into();
+    expected[33] =
+        "  The folder or its .git file is gone: ~/dotfiles/.bonsai/i13-herdrex-trial".into();
     assert_screen(session.lines(), expected);
+}
+
+#[test]
+fn why_a_worktree_does_not_open_is_not_said_below_the_next_page() {
+    let mut world = World::new();
+    world.overview.worktrees[2].state = WorktreeState::Failed("index file corrupt".into());
+    let mut session = Session::open(world, 100, 34);
+    session.press_all([Last, Open]);
+    assert_eq!(session.lines()[33], "  index file corrupt");
+    session.press_all([Up, Open]);
+    let lines = session.lines();
+    assert!(lines[0].contains("WORKTREE  i12-yazi-float"), "{lines:#?}");
+    assert!(lines[33].starts_with("  ↑↓ select"), "{lines:#?}");
 }
 
 #[test]

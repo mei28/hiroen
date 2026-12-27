@@ -502,9 +502,13 @@ fn worktree_row(worktree: &Worktree, home: Option<&Path>, now: Timestamp) -> Row
                 header: worktree_header(name, &worktree.path, home, vec![]),
             },
         ),
+        // git calls both missing: a folder that is gone and one that lost its `.git` file.
         WorktreeState::Missing => (
             vec![Span::new(Role::Error, "missing")],
-            Open::Say("This worktree's folder is gone".into()),
+            Open::Say(format!(
+                "The folder or its .git file is gone: {}",
+                short_path(&worktree.path, home)
+            )),
         ),
         WorktreeState::Failed(message) => (
             vec![Span::new(Role::Error, message)],
