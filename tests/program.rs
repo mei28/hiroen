@@ -111,9 +111,7 @@ impl Fixture {
     }
 
     fn write(&self, path: &str, content: &str) {
-        let path = self.repository.join(path);
-        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
-        fs::write(path, content).expect("write");
+        write(&self.repository.join(path), content);
     }
 
     fn commit(&self, subject: &str) {
@@ -122,19 +120,8 @@ impl Fixture {
         self.git(&["commit", "--quiet", "--message", subject]);
     }
 
-    /// The real git, past the shim, as the person who works in the repository.
     fn git(&self, arguments: &[&str]) {
-        let output = Command::new(which_git())
-            .current_dir(&self.repository)
-            .envs(isolation())
-            .args(arguments)
-            .output()
-            .expect("git starts");
-        assert!(
-            output.status.success(),
-            "git {arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        git_in(&self.repository, arguments);
     }
 
     fn open(&self) -> Terminal {
@@ -174,6 +161,26 @@ impl Fixture {
     fn was_called_over_the_network(&self) -> bool {
         self.remote.accept().is_ok()
     }
+}
+
+fn write(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+    fs::write(path, content).expect("write");
+}
+
+/// The real git, past the shim, as the person who works in `directory`.
+fn git_in(directory: &Path, arguments: &[&str]) {
+    let output = Command::new(which_git())
+        .current_dir(directory)
+        .envs(isolation())
+        .args(arguments)
+        .output()
+        .expect("git starts");
+    assert!(
+        output.status.success(),
+        "git {arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 fn source(number: u32) -> String {

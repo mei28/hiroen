@@ -20,7 +20,7 @@ use std::{
 
 use hiroen::{
     git::{GitError, Repository},
-    model::{Answer, ChangeKind, ChangedFile, DiffRange, DiffTarget, Query, Sha},
+    model::{Answer, ChangeKind, ChangedFile, DiffRange, DiffTarget, Lineage, Query, Sha},
 };
 
 use super::{Fixture, write_script};
@@ -308,14 +308,7 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
         let answer = repository.answer(&query);
         match &answer {
             Ok(Answer::Overview(overview)) => {
-                left.extend(overview.changes.iter().map(|file| {
-                    let work_tree = overview.work_tree.clone();
-                    let range = match file.kind {
-                        ChangeKind::Untracked => DiffRange::Untracked { work_tree },
-                        _ => DiffRange::Uncommitted { work_tree },
-                    };
-                    diff(file, range)
-                }));
+                left.extend(uncommitted(&overview.changes, &overview.work_tree));
                 let branches = overview.branches.iter();
                 left.extend(branches.map(|branch| Query::Branch(branch.name.clone())));
             }
@@ -330,21 +323,36 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
                 let range = DiffRange::Commit(detail.commit.sha.clone());
                 left.extend(detail.files.iter().map(|file| diff(file, range.clone())));
             }
-            Ok(Answer::Branch(detail)) => {
-                if let Some(since_base) = &detail.lineage.since_base {
-                    let range = DiffRange::Between {
-                        old: since_base.merge_base.clone(),
-                        new: since_base.tip.clone(),
-                    };
-                    let files = since_base.files.iter();
-                    left.extend(files.map(|file| diff(file, range.clone())));
-                }
-            }
+            Ok(Answer::Branch(detail)) => left.extend(since_base(&detail.lineage)),
             Ok(Answer::Diff(_)) | Err(_) => {}
         }
         answers.push((query, answer));
     }
     answers
+}
+
+fn uncommitted(files: &[ChangedFile], work_tree: &Path) -> Vec<Query> {
+    let query = |file: &ChangedFile| {
+        let work_tree = work_tree.to_owned();
+        let range = match file.kind {
+            ChangeKind::Untracked => DiffRange::Untracked { work_tree },
+            _ => DiffRange::Uncommitted { work_tree },
+        };
+        diff(file, range)
+    };
+    files.iter().map(query).collect()
+}
+
+fn since_base(lineage: &Lineage) -> Vec<Query> {
+    let Some(since_base) = &lineage.since_base else {
+        return Vec::new();
+    };
+    let range = DiffRange::Between {
+        old: since_base.merge_base.clone(),
+        new: since_base.tip.clone(),
+    };
+    let files = since_base.files.iter();
+    files.map(|file| diff(file, range.clone())).collect()
 }
 
 fn diff(file: &ChangedFile, range: DiffRange) -> Query {
