@@ -1,10 +1,10 @@
 # Implementation decisions
 
-The contract for version 1 left some choices to the implementation. This file records each one,
-its reason, and the measurement behind it where there is one.
+The contracts for the first version and for the worktree page left some choices to the implementation.
+This file records each one, its reason, and the measurement behind it where there is one.
 
-All measurements were taken on 2026-12-26 on a MacBook Air (Apple M2, 8 cores, 24 GB), macOS 27.3,
-git 2.56.1. "dotfiles" has 473 files, 1335 commits and 5 branches. "ketcher" has 20,677 files and
+All measurements were taken on a MacBook Air (Apple M2, 8 cores, 24 GB), macOS 27.3, git 2.56.1, on
+2026-12-26 unless a section gives another date. "dotfiles" has 473 files, 1335 commits and 5 branches. "ketcher" has 20,677 files and
 5062 commits.
 
 ## git is read through the `git` program
@@ -68,8 +68,78 @@ it did not.
 - The base branch is the default branch of `origin`, or else `main`, or else `master`. The branch a
   worktree was started from is not recorded by git, so worktrees are compared with the base too.
 - "Merged" means that the tip is in the history of the base. A squash merge leaves no such trace.
-  Finding one would need a comparison of patches, which version 1 does not do. A new branch without a
+  Finding one would need a comparison of patches, which hiroen does not do. A new branch without a
   commit of its own shows as merged too, because git cannot tell it from one that was fast-forwarded.
+
+## A worktree's page
+
+- A diff that reads files on disk names the worktree they are in, and a diff between two commits names
+  none. The worktree hiroen was started in is named like any other, so its page needs no case of its own.
+- The page and the page of a branch share one description of what led to a tip: the distance from the
+  base, the commits, and the files changed since. A detached worktree has a tip and no branch, so the
+  description does not contain a branch.
+- The branch and HEAD of the worktree come from the `git status` that lists its changes. No further
+  program is started for them.
+- The history of a worktree on the base branch has the heading `COMMITS` and a count. Without it the
+  commits would read as part of `CHANGES`, and `Tab` would not reach them. The base branch's own page
+  has only the history and stays without that heading.
+- The same file can be under `CHANGES` and under `CHANGED SINCE MAIN`. A row is told apart by its list as
+  well as its path, so each opens its own diff, and the selection stays on it after a refresh.
+- The overview counts the entries of `git status` for the other worktrees, and the page lists the files
+  whose content differs from the last commit. A file that was staged and then changed back is in the count
+  and not on the page. Comparing the content in every worktree would cost each refresh one more program
+  per worktree.
+- The text that says why a worktree does not open names the folder and its `.git` file, because git reports
+  the loss of either in the same way.
+- A refresh reads the overview and the page on top. After `←` from a diff, the page below it shows what it
+  showed before until the next refresh. The branch page has worked like this from the start.
+
+### What it costs
+
+Measured on 2026-12-27 on two repositories. "dotfiles" has only its main worktree, whose page lists the
+whole history, now 1339 commits. "diverged" is a clone of it with a second worktree, 2 commits ahead of
+`main` and 40 behind, and one changed file in each. `just bench`, 20 runs, 120 columns and 40 rows, load average 2.5, from
+the key to the last byte of the frame:
+
+| Action | median | min | max |
+|---|---|---|---|
+| `→` on the worktree, dotfiles | 37.7 ms | 37.0 ms | 53.1 ms |
+| `→` on the worktree, diverged | 57.9 ms | 55.2 ms | 61.1 ms |
+
+A refresh with the page open starts 11 programs on "diverged", against 5 on the overview alone and 9 with
+the branch's page open. Left alone, each refresh and the wait after it were read from the CPU time of the
+process and its children:
+
+| Page | CPU time of one refresh | wait until the next | share of one core |
+|---|---|---|---|
+| worktree, dotfiles (5 refreshes) | 185 to 209 ms | 19 to 21 s | 0.99% |
+| worktree, diverged (2 refreshes) | 342 to 348 ms | 34 to 35 s | 1.00% |
+
+The share holds from the start of one refresh to the start of the next. A window that ends soon after a
+refresh shows more: 1.03% over 208 seconds in one run on dotfiles.
+
+A pause makes git more expensive. `git status` on dotfiles took 9 ms of CPU time when run 12 times in a row
+and 34 ms with 2 seconds between the runs. So one refresh of the running program costs more than the sum of
+its reads measured in a row.
+
+The log, the merge base and the files since the base are read on every refresh, although they stay the same
+until a ref moves. Keeping them would shorten the wait on this page and on the branch's page. It was left
+out, because the page is within its limits without it and `r` reads at once.
+
+## git may not look above a worktree for a repository
+
+A worktree can be inside the repository it belongs to, as in `~/dotfiles/.bonsai/tea-corner`. While
+`git worktree remove` runs, its `.git` file can be gone and its folder still there. git then searches the
+folders above, finds the outer repository and answers for that one with status 0. The overview showed the
+branch and the changes of the wrong worktree without an error.
+
+So every read except the one that finds the repository sets `GIT_CEILING_DIRECTORIES` to the folder above
+the worktree, and git fails instead. This has two costs:
+
+- A repository whose `core.worktree` names a folder below the one that holds `.git` no longer opens. git
+  needs the search to find it.
+- A worktree with a colon in its path is still answered by the outer repository, because the variable is a
+  list separated by colons.
 
 ## Where hiroen differs from the HTML mock
 

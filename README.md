@@ -19,8 +19,11 @@ One screen lists, from top to bottom:
 - **Branches**: how far each is from the base branch, or that it is merged.
 - **Worktrees**: branch, number of changes, distance from the base branch, age of the last commit.
 
-`→` opens the selected row in the same place: a diff, a commit, or what a branch adds. `←` returns to
-the row you came from.
+`→` opens the selected row in the same place: a diff, a commit, what a branch adds, or what a worktree
+holds. `←` returns to the row you came from.
+
+A worktree opens like its branch, with the changes that are not committed yet on top. You can look into
+the worktree of another task without leaving the one you are in.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/diff-dark.png">
@@ -95,17 +98,19 @@ Outside a repository, hiroen prints the reason and exits with status 1.
 
 hiroen reads through the `git` program and starts nothing else itself. It tells git not to refresh the
 index, not to fetch the missing objects of a partial clone, and not to run a file system monitor, an
-external diff or a text conversion. A test opens every page, presses every key and then compares the
-repository, `.git` included, byte by byte.
+external diff or a text conversion. A test opens every page, those of a second worktree included, presses
+every key and then compares both worktrees and `.git` byte by byte.
 
 git still runs the clean filters of your configuration (`filter.<name>.clean`), because a diff against
 the work tree would be wrong without them.
 
 ## Refresh
 
-hiroen reads when it opens and then every 5 seconds. It waits longer in a repository that is slow to
-read, 100 times the CPU time of the last refresh, to stay under 1% of one core. It does not watch
-the file system.
+hiroen reads when it opens and then every 5 seconds, or less often where reading costs more: it waits
+at least 100 times the CPU time of the last refresh, to stay near 1% of one core. A page that is open
+is read as well, so the wait is longer there. In a repository of 1339 commits on a MacBook Air (M2) it
+was about 10 seconds on the first screen and 19 to 35 on the page of a worktree. `r` reads at once.
+hiroen does not watch the file system.
 
 ## Colors
 
@@ -114,7 +119,7 @@ from the terminal's own colors, which hiroen asks for when it starts. If the ter
 `COLORTERM` is not `truecolor` or `24bit`, or `NO_COLOR` is set, hiroen mixes none: the selected row is in
 reverse video and changed words are underlined. After a switch between light and dark, open hiroen again.
 
-## Limits of version 1
+## Limits
 
 - A branch counts as merged when its tip is in the history of the base branch. A squash-merged branch
   still shows the commits it is ahead, and a new branch without a commit of its own shows as merged.
@@ -123,9 +128,10 @@ reverse video and changed words are underlined. After a switch between light and
 - Long lines are cut at the right edge, those of a commit message included.
 - A repository that is only found through `GIT_DIR` does not open. hiroen drops the inherited `GIT_`
   variables that could redirect git or make it write a trace.
+- A repository whose `core.worktree` names a folder below the one that holds `.git` shows git's error.
 - In a partial clone, a commit whose files were never fetched shows git's error.
-- Worktrees are listed but do not open. Switching to one, several repositories on one screen, the
-  history as a graph, and a configuration file are planned for version 2.
+- Several repositories on one screen, the history as a graph, and a configuration file are planned but
+  not there yet.
 
 ## Development
 
