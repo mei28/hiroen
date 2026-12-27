@@ -62,6 +62,20 @@ fn diff(repository: &Repository, file: &ChangedFile, range: DiffRange) -> Patch 
     }
 }
 
+/// The last commit against the files on disk, where the repository was opened.
+fn uncommitted(repository: &Repository) -> DiffRange {
+    DiffRange::Uncommitted {
+        work_tree: repository.top_level().to_owned(),
+    }
+}
+
+/// Nothing against an untracked file on disk, where the repository was opened.
+fn untracked(repository: &Repository) -> DiffRange {
+    DiffRange::Untracked {
+        work_tree: repository.top_level().to_owned(),
+    }
+}
+
 /// The lines of a patch as git writes them.
 fn written(patch: &Patch) -> Vec<String> {
     patch
@@ -355,6 +369,7 @@ fn shows_a_repository_without_a_commit() {
         assert_eq!(
             overview(&fixture.open()),
             Overview {
+                work_tree: fixture.root(),
                 head: Head::Branch {
                     name: "main".to_owned(),
                     upstream: None
@@ -1005,7 +1020,7 @@ fn shows_the_patch_of_every_changed_file() {
     let patches: Vec<_> = overview(&repository)
         .changes
         .iter()
-        .map(|file| diff(&repository, file, DiffRange::Uncommitted))
+        .map(|file| diff(&repository, file, uncommitted(&repository)))
         .collect();
 
     assert_eq!(
@@ -1034,7 +1049,7 @@ fn shows_the_patch_of_a_staged_file_before_the_first_commit() {
     let patch = diff(
         &repository,
         &overview(&repository).changes[0],
-        DiffRange::Uncommitted,
+        uncommitted(&repository),
     );
 
     assert_eq!(written(&patch), ["+1", "+2"]);
@@ -1058,9 +1073,9 @@ fn shows_an_untracked_file_as_git_does_once_it_is_added() {
             .collect()
     };
 
-    let untracked = patches(DiffRange::Untracked);
+    let untracked = patches(untracked(&repository));
     fixture.git(&["add", "--intent-to-add", "."]);
-    let added = patches(DiffRange::Uncommitted);
+    let added = patches(uncommitted(&repository));
 
     assert_eq!(files.len(), 5);
     assert_eq!(untracked, added);
@@ -1073,14 +1088,14 @@ fn says_that_an_untracked_file_is_gone_or_is_a_repository() {
     let repository = fixture.open();
     let nested = &overview(&repository).changes[0];
 
-    let patch = diff(&repository, nested, DiffRange::Untracked);
+    let patch = diff(&repository, nested, untracked(&repository));
     assert_eq!(patch.notes, ["Nested repository"]);
     assert_eq!(patch.hunks, []);
 
     let gone = repository.answer(&Query::Diff(DiffTarget {
         path: RepoPath::new("gone"),
         old_path: None,
-        range: DiffRange::Untracked,
+        range: untracked(&repository),
     }));
     assert_eq!(
         gone,
@@ -1107,7 +1122,7 @@ fn reads_only_the_beginning_of_an_enormous_patch() {
         assert!(shown.iter().all(|line| line.text == LINE));
     };
 
-    assert_cut(diff(&repository, &file, DiffRange::Untracked));
+    assert_cut(diff(&repository, &file, untracked(&repository)));
 
     let commit = fixture.commit("始まり");
     assert_cut(diff(&repository, &file, DiffRange::Commit(commit)));
@@ -1278,7 +1293,7 @@ fn is_not_led_astray_by_the_environment_or_the_configuration_of_the_user() {
         let repository = fixture.open();
         let changes = overview(&repository).changes;
         assert_eq!(changes, [change(ChangeKind::Modified, "f", lines(1, 1))]);
-        let patch = diff(&repository, &changes[0], DiffRange::Uncommitted);
+        let patch = diff(&repository, &changes[0], uncommitted(&repository));
         assert_eq!(written(&patch), [" 1", "-2", "+zwei", " 3"]);
         return;
     }

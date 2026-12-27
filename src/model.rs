@@ -218,6 +218,8 @@ pub enum WorktreeState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Overview {
+    /// The one hiroen was opened in. HEAD and the changes are those of this work tree.
+    pub work_tree: PathBuf,
     pub head: Head,
     /// Everything that differs from the last commit, tracked files first, then untracked.
     pub changes: Vec<ChangedFile>,
@@ -232,13 +234,18 @@ pub struct Overview {
 
 pub const RECENT_COMMITS: usize = 8;
 
-/// The two sides of a diff.
+/// The two sides of a diff. A side on disk belongs to one work tree, by its top directory. A
+/// commit belongs to the whole repository.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DiffRange {
-    /// The last commit against the files on disk.
-    Uncommitted,
+    /// The last commit of a work tree against its files on disk.
+    Uncommitted {
+        work_tree: PathBuf,
+    },
     /// Nothing against an untracked file on disk.
-    Untracked,
+    Untracked {
+        work_tree: PathBuf,
+    },
     /// A commit against its first parent, or against nothing for a root commit.
     Commit(Sha),
     Between {

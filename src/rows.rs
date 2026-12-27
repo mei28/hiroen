@@ -163,9 +163,10 @@ fn message(role: Role, text: &str) -> Row {
 pub fn overview(overview: &Overview, home: Option<&Path>, now: Timestamp) -> Page {
     let mut rows = vec![Row::heading("CHANGES", Some(overview.changes.len()))];
     rows.extend(overview.changes.iter().map(|file| {
+        let work_tree = overview.work_tree.clone();
         let range = match file.kind {
-            ChangeKind::Untracked => DiffRange::Untracked,
-            _ => DiffRange::Uncommitted,
+            ChangeKind::Untracked => DiffRange::Untracked { work_tree },
+            _ => DiffRange::Uncommitted { work_tree },
         };
         file_row(file, range)
     }));

@@ -25,6 +25,7 @@ pub(super) fn read(repository: &Repository) -> Result<Overview, GitError> {
         &repository.detached,
     );
     Ok(Overview {
+        work_tree: top_level.to_owned(),
         head: head(status, &past)?,
         changes,
         commit_total: past.total,

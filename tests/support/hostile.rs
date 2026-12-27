@@ -309,9 +309,10 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
         match &answer {
             Ok(Answer::Overview(overview)) => {
                 left.extend(overview.changes.iter().map(|file| {
+                    let work_tree = overview.work_tree.clone();
                     let range = match file.kind {
-                        ChangeKind::Untracked => DiffRange::Untracked,
-                        _ => DiffRange::Uncommitted,
+                        ChangeKind::Untracked => DiffRange::Untracked { work_tree },
+                        _ => DiffRange::Uncommitted { work_tree },
                     };
                     diff(file, range)
                 }));

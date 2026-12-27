@@ -837,6 +837,7 @@ fn a_hostile_name_reaches_the_screen_as_visible_signs() {
 fn a_repository_without_a_commit_keeps_its_four_headings() {
     let world = World {
         overview: Overview {
+            work_tree: "/srv/new".into(),
             head: Head::Branch {
                 name: "main".into(),
                 upstream: None,

@@ -16,13 +16,14 @@ use crate::{
 /// memory.
 pub(super) const MAX_BYTES: u64 = 8 << 20;
 
+/// Commits are the same in every work tree, so `top_level` can be that of any.
 pub(super) fn read(top_level: &Path, target: &DiffTarget) -> Result<Patch, GitError> {
     // git finds a rename only when it sees both paths.
     let paths: Vec<&RepoPath> = target.old_path.iter().chain([&target.path]).collect();
     let paths = paths.as_slice();
     match &target.range {
-        DiffRange::Uncommitted => since_last_commit(top_level, paths),
-        DiffRange::Untracked => untracked::patch(top_level, &target.path),
+        DiffRange::Uncommitted { work_tree } => since_last_commit(work_tree, paths),
+        DiffRange::Untracked { work_tree } => untracked::patch(work_tree, &target.path),
         DiffRange::Commit(commit) => patch(top_level, Read::CommitPatch { commit, paths }),
         DiffRange::Between { old, new } => patch(top_level, Read::PatchBetween { old, new, paths }),
     }

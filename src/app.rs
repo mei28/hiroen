@@ -453,7 +453,7 @@ impl Page {
             Query::Overview | Query::History | Query::Branch(_) => true,
             Query::Commit(_) => false,
             Query::Diff(target) => match target.range {
-                DiffRange::Uncommitted | DiffRange::Untracked => true,
+                DiffRange::Uncommitted { .. } | DiffRange::Untracked { .. } => true,
                 DiffRange::Commit(_) | DiffRange::Between { .. } => false,
             },
         }

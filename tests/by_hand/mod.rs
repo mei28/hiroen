@@ -148,6 +148,7 @@ pub fn overview() -> Overview {
     let mut here = worktree("/home/mei/dotfiles", "main", 6, 0, HOUR + 40 * MINUTE);
     here.current = true;
     Overview {
+        work_tree: here.path.clone(),
         head: Head::Branch {
             name: "main".into(),
             upstream: Some(Divergence {
