@@ -93,11 +93,7 @@ impl Past {
         if self.base.as_ref() == Some(&branch.name) {
             return Standing::Base;
         }
-        match self.divergence(branch) {
-            None => Standing::NoBase,
-            Some(Divergence { ahead: 0, .. }) => Standing::Merged,
-            Some(divergence) => Standing::Diverged(divergence),
-        }
+        Standing::from_divergence(self.divergence(branch))
     }
 }
 

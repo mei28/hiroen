@@ -142,6 +142,17 @@ pub enum Standing {
     NoBase,
 }
 
+impl Standing {
+    /// Of anything but the base itself. `divergence` is None when there is no base.
+    pub fn from_divergence(divergence: Option<Divergence>) -> Self {
+        match divergence {
+            None => Self::NoBase,
+            Some(Divergence { ahead: 0, .. }) => Self::Merged,
+            Some(divergence) => Self::Diverged(divergence),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Branch {
     pub name: String,
