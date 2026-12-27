@@ -4,14 +4,14 @@ mod pty;
 
 use std::{
     cmp::Ordering,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     fs,
     net::TcpListener,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use pty::{Terminal, key};
@@ -92,14 +92,7 @@ impl Fixture {
         self.write("staged.txt", "staged\n");
         self.git(&["add", "staged.txt"]);
         self.write("新しい部屋.txt", "ひとつ\nふたつ\n");
-        // The same bytes with a new time: a git that may write now refreshes .git/index.
-        let unchanged = self.repository.join("same.txt");
-        let later = std::time::SystemTime::now() - Duration::from_secs(1000);
-        fs::File::options()
-            .write(true)
-            .open(&unchanged)
-            .and_then(|file| file.set_modified(later))
-            .expect("a new time");
+        set_a_new_time(&self.repository.join("same.txt"));
     }
 
     /// One commit that the base does not have, and a change of each kind on top of it. The commit
@@ -127,6 +120,7 @@ impl Fixture {
         write(&tree.join("zabuton.txt"), "two cushions\n");
         git_in(&tree, &["add", "zabuton.txt"]);
         write(&tree.join("窓.txt"), "庭が見える\n");
+        set_a_new_time(&tree.join("same.txt"));
     }
 
     fn other_tree(&self) -> PathBuf {
@@ -181,6 +175,16 @@ impl Fixture {
         files
     }
 
+    /// Every path that is not as it was in `before`.
+    fn changed_since(&self, before: &BTreeMap<PathBuf, Vec<u8>>) -> Vec<PathBuf> {
+        let after = self.snapshot();
+        let paths: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+        let changed = paths
+            .into_iter()
+            .filter(|path| before.get(*path) != after.get(*path));
+        changed.cloned().collect()
+    }
+
     fn was_called_over_the_network(&self) -> bool {
         self.remote.accept().is_ok()
     }
@@ -189,6 +193,16 @@ impl Fixture {
 fn write(path: &Path, content: &str) {
     fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
     fs::write(path, content).expect("write");
+}
+
+/// Leaves the bytes as they are: a git that may write now refreshes the index.
+fn set_a_new_time(path: &Path) {
+    let earlier = SystemTime::now() - Duration::from_secs(1000);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(earlier))
+        .expect("a new time");
 }
 
 /// The real git, past the shim, as the person who works in `directory`.
@@ -379,24 +393,54 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
     terminal.press(key::LEFT);
     terminal.wait_for("WORKTREES");
 
-    // The other worktree.
+    // Worktrees: the one hiroen runs in, then the other one with a diff of each change in it, its
+    // commit with a diff, and the diff since the base.
+    select(&mut terminal, "● main  /");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("WORKTREE  main");
+    press_all(&mut terminal);
+    terminal.press(key::LEFT);
+    terminal.wait_for("WORKTREES");
     select(&mut terminal, "/other-tree");
     terminal.press(key::RIGHT);
     terminal.wait_for("CHANGED SINCE MAIN");
     press_all(&mut terminal);
+    for (row, shown) in [
+        ("src/lib.rs", "only on disk"),
+        ("zabuton.txt", "two cushions"),
+        ("窓.txt", "庭が見える"),
+    ] {
+        select(&mut terminal, row);
+        terminal.press(key::RIGHT);
+        terminal.wait_for(shown);
+        press_all(&mut terminal);
+        terminal.press(key::LEFT);
+        terminal.wait_for("CHANGED SINCE MAIN");
+    }
+    select(&mut terminal, "work beside main");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("FILES");
+    press_all(&mut terminal);
+    terminal.press(key::RIGHT);
+    terminal.wait_for("in the commit");
+    press_all(&mut terminal);
+    terminal.press(key::LEFT);
+    terminal.wait_for("FILES");
+    terminal.press(key::LEFT);
+    terminal.wait_for("CHANGED SINCE MAIN");
+    select(&mut terminal, "+2 −0");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("in the commit");
+    press_all(&mut terminal);
+    terminal.press(key::LEFT);
+    terminal.wait_for("CHANGED SINCE MAIN");
 
     // Past at least one refresh that nobody asked for.
     terminal.settle(Duration::from_millis(5500));
     terminal.press("q");
     assert!(terminal.wait_for_exit().success());
 
-    let after = fixture.snapshot();
-    let changed: Vec<_> = before
-        .keys()
-        .chain(after.keys())
-        .filter(|path| before.get(*path) != after.get(*path))
-        .collect();
-    assert!(changed.is_empty(), "changed: {changed:?}");
+    assert_eq!(fixture.changed_since(&before), [] as [PathBuf; 0]);
     assert!(!fixture.was_called_over_the_network());
 
     // Reads only, by name. A new kind of read has to be added here on purpose.
@@ -422,12 +466,20 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
     }
 }
 
+/// In either work tree, the new time of one unchanged file is enough for git to write. The option
+/// leaves only that: git would otherwise add the untracked cache to the index.
 #[test]
 fn an_ordinary_git_status_would_have_changed_the_fixture() {
     let fixture = Fixture::new();
-    let before = fixture.snapshot();
-    fixture.git(&["status"]);
-    assert_ne!(before, fixture.snapshot(), "the fixture provokes no write");
+    for (tree, index) in [
+        (fixture.repository.clone(), ".git/index"),
+        (fixture.other_tree(), ".git/worktrees/other-tree/index"),
+    ] {
+        let before = fixture.snapshot();
+        git_in(&tree, &["-c", "core.untrackedCache=keep", "status"]);
+        let index = fixture.repository.join(index);
+        assert_eq!(fixture.changed_since(&before), [index]);
+    }
 }
 
 #[test]
