@@ -1,0 +1,29 @@
+# Makes the film at the top of the README. From the root of the repository: just -f docs/film/justfile
+# The tools come from the nixpkgs of hiroen's flake.lock.
+
+tools := "nix shell --inputs-from ../.. nixpkgs#nodejs_24 nixpkgs#ffmpeg nixpkgs#vhs --command"
+
+default:
+    @just --list
+
+# Installs Remotion in node_modules/.
+setup:
+    {{tools}} npm ci --cache build/npm-cache --no-audit --no-fund
+
+# Runs hiroen on a new sample repository and records its screens.
+record:
+    {{tools}} ./record.sh
+
+# Checks the types of the sources.
+check:
+    {{tools}} npx tsc
+
+# Renders the film of the README to docs/images/film.webp: 14 seconds, in a loop.
+readme:
+    rm -rf build/readme
+    {{tools}} npx remotion render src/index.ts readme build/readme --sequence --image-format=png --log=error
+    {{tools}} ffmpeg -v error -y -framerate 50/3 -i build/readme/element-%03d.png -vf scale=900:-2:flags=lanczos -c:v libwebp_anim -quality 82 -loop 0 ../images/film.webp
+
+# Renders the longer cut for social media to build/social.mp4: 28 seconds, without sound.
+social:
+    {{tools}} npx remotion render src/index.ts social build/social.mp4 --log=error

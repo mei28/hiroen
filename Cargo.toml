@@ -10,7 +10,7 @@ repository = "https://github.com/mei28/hiroen"
 readme = "README.md"
 keywords = ["git", "tui", "diff", "worktree", "ratatui"]
 categories = ["command-line-utilities", "development-tools"]
-exclude = [".tmp/", "docs/images/film.webp"]
+exclude = [".tmp/", "docs/film/", "docs/images/film.webp"]
 
 [dependencies]
 base64 = "0.23.1"

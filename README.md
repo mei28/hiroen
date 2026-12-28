@@ -147,6 +147,7 @@ just bench ~/src/x  # times opening, moving and idling on a repository
 ```
 
 [docs/decisions.md](docs/decisions.md) records the choices behind hiroen and what was measured.
+[docs/film](docs/film) makes the film at the top.
 
 ## Credits
 
