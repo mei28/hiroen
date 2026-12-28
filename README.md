@@ -2,14 +2,11 @@
 
 hiroen (広縁) shows the state of one git repository in the terminal and changes nothing.
 
+<img src="docs/images/film.webp" width="612" alt="A recording of hiroen: the first screen, a diff opened in place, the way back to the same row, and a look into another worktree">
+
 A 広縁 is the space by the window of a Japanese inn room, where two chairs face the view. You sit
 down, look out and go back to what you were doing. (The same sound also means a wedding reception.
 This is the one with the chairs.)
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
-  <img src="docs/images/overview-light.png" width="612" alt="The first screen: changes, commits, branches and worktrees of a repository named ryokan">
-</picture>
 
 One screen lists, from top to bottom:
 
@@ -118,6 +115,13 @@ Text uses the 16 colors of your terminal. The backgrounds of a diff and of the s
 from the terminal's own colors, which hiroen asks for when it starts. If the terminal does not answer,
 `COLORTERM` is not `truecolor` or `24bit`, or `NO_COLOR` is set, hiroen mixes none: the selected row is in
 reverse video and changed words are underlined. After a switch between light and dark, open hiroen again.
+
+The film at the top was recorded in a theme with few colors. This is the first screen in another theme:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+  <img src="docs/images/overview-light.png" width="612" alt="The first screen: changes, commits, branches and worktrees of a repository named ryokan">
+</picture>
 
 ## Limits
 
