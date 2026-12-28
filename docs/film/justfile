@@ -1,7 +1,7 @@
 # Makes the film at the top of the README. From the root of the repository: just -f docs/film/justfile
 # The tools come from the nixpkgs of hiroen's flake.lock.
 
-tools := "nix shell --inputs-from ../.. nixpkgs#nodejs_24 nixpkgs#ffmpeg nixpkgs#vhs --command"
+tools := "nix shell --inputs-from ../.. nixpkgs#nodejs_24 nixpkgs#ffmpeg nixpkgs#libwebp nixpkgs#vhs --command"
 
 default:
     @just --list
@@ -18,11 +18,15 @@ record:
 check:
     {{tools}} npx tsc
 
+# With -kmax 1 every frame is written whole. Otherwise the encoder skips what differs little from the frame
+# before, and something that fades slowly stays on the screen.
+
 # Renders the film of the README to docs/images/film.webp: 14 seconds, in a loop.
 readme:
-    rm -rf build/readme
+    rm -rf build/readme build/scaled && mkdir -p build/scaled
     {{tools}} npx remotion render src/index.ts readme build/readme --sequence --image-format=png --log=error
-    {{tools}} ffmpeg -v error -y -framerate 50/3 -i build/readme/element-%03d.png -vf scale=900:-2:flags=lanczos -c:v libwebp_anim -quality 82 -loop 0 ../images/film.webp
+    {{tools}} ffmpeg -v error -y -framerate 50/3 -i build/readme/element-%03d.png -vf scale=900:-2:flags=lanczos build/scaled/%03d.png
+    {{tools}} img2webp -kmax 1 -loop 0 -d 60 -lossy -q 70 build/scaled/*.png -o ../images/film.webp
 
 # Renders the longer cut for social media to build/social.mp4: 28 seconds, without sound.
 social:
