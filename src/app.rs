@@ -159,7 +159,7 @@ impl App {
     pub fn apply(&mut self, action: Action, now: Now) -> Vec<Effect> {
         let height = self.height();
         let screenful = height.saturating_sub(2).max(1);
-        let list = &mut self.top_mut().list;
+        let list = self.list_mut();
         match action {
             Action::Up => list.up(1, height),
             Action::Down => list.down(1, height),
@@ -326,8 +326,13 @@ impl App {
         self.nested.last().unwrap_or(&self.overview)
     }
 
-    fn top_mut(&mut self) -> &mut Page {
-        self.nested.last_mut().unwrap_or(&mut self.overview)
+    /// The rows that the keys and the mouse act on.
+    fn list(&self) -> &List {
+        &self.top().list
+    }
+
+    fn list_mut(&mut self) -> &mut List {
+        &mut self.nested.last_mut().unwrap_or(&mut self.overview).list
     }
 
     fn say(&mut self, text: impl AsRef<str>, now: Now) {
@@ -343,7 +348,7 @@ impl App {
         }
         let height = self.height();
         let row = usize::from(y - self.body.y);
-        let list = &mut self.top_mut().list;
+        let list = self.list_mut();
         let index = list.top + row;
         let clicked = list.rows.get(index).and_then(Row::id).cloned();
         if clicked.is_none() {
@@ -358,7 +363,7 @@ impl App {
     }
 
     fn open(&mut self, now: Now) -> Vec<Effect> {
-        match self.top().list.item().and_then(|item| item.open.clone()) {
+        match self.list().item().and_then(|item| item.open.clone()) {
             None => vec![],
             Some(Open::Say(text)) => {
                 self.say(text, now);
@@ -377,7 +382,7 @@ impl App {
     }
 
     fn copy(&mut self, now: Now) -> Vec<Effect> {
-        let Some(text) = self.top().list.item().and_then(|item| item.copy.clone()) else {
+        let Some(text) = self.list().item().and_then(|item| item.copy.clone()) else {
             return vec![];
         };
         self.say(format!("Copied {text}"), now);
