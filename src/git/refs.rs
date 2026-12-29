@@ -90,7 +90,7 @@ impl Refs {
             })
     }
 
-    pub(super) fn label(&self, commits: &mut [Commit]) {
+    pub(super) fn label<'a>(&self, commits: impl IntoIterator<Item = &'a mut Commit>) {
         let mut labels: HashMap<&Sha, Vec<RefLabel>> = HashMap::new();
         for found in &self.0 {
             labels
