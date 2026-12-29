@@ -25,7 +25,7 @@ use parse::Malformed;
 use past::Past;
 use worktrees::DetachedPositions;
 
-use crate::model::{Answer, Query, RepoPath};
+use crate::model::{Answer, Query, RECENT_COMMITS, RepoPath};
 
 /// The first version that never fetches a missing object when `GIT_NO_LAZY_FETCH` is set. 2.45.0
 /// knows the variable, but `git show` and `git diff` still connect to the remote, and an older
@@ -61,6 +61,7 @@ fn dotted((major, minor, patch): &Version) -> String {
 /// One work tree of a repository. Cheap to share between threads.
 pub struct Repository {
     top_level: PathBuf,
+    recent_commits: usize,
     past: Mutex<Option<Arc<Past>>>,
     detached: DetachedPositions,
 }
@@ -82,9 +83,18 @@ impl Repository {
         top_level.pop_if(|last| *last == b'\n');
         Ok(Self {
             top_level: OsString::from_vec(top_level).into(),
+            recent_commits: RECENT_COMMITS,
             past: Mutex::default(),
             detached: DetachedPositions::default(),
         })
+    }
+
+    /// Lists this many commits in the overview. At least one: a detached HEAD has its name from it.
+    pub fn with_recent_commits(self, recent_commits: usize) -> Self {
+        Self {
+            recent_commits,
+            ..self
+        }
     }
 
     pub fn top_level(&self) -> &Path {
@@ -109,7 +119,7 @@ impl Repository {
         if let Some(past) = lock(&self.past).as_ref().filter(|past| past.refs == refs) {
             return Ok(Arc::clone(past));
         }
-        let past = Arc::new(Past::read(&self.top_level, refs)?);
+        let past = Arc::new(Past::read(&self.top_level, refs, self.recent_commits)?);
         *lock(&self.past) = Some(Arc::clone(&past));
         Ok(past)
     }

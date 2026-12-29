@@ -90,7 +90,7 @@ fn show(directory: PathBuf) -> Result<(), Box<dyn Error>> {
         Some(path) => config::read(&path)?,
         None => Config::default(),
     };
-    let repository = Repository::discover(&directory)?;
+    let repository = Repository::discover(&directory)?.with_recent_commits(config.recent_commits);
     let top_level = repository.top_level();
     let name = top_level.file_name().unwrap_or(top_level.as_os_str());
     let setup = Setup {

@@ -4,7 +4,7 @@
 use std::{collections::HashMap, path::Path, thread};
 
 use super::{GitError, ask, command::Read, joined, parse, refs::Ref, refs::Refs};
-use crate::model::{Branch, Commit, Divergence, RECENT_COMMITS, Standing};
+use crate::model::{Branch, Commit, Divergence, Standing};
 
 #[derive(Debug)]
 pub(super) struct Past {
@@ -18,7 +18,11 @@ pub(super) struct Past {
 }
 
 impl Past {
-    pub(super) fn read(top_level: &Path, refs: Refs) -> Result<Self, GitError> {
+    pub(super) fn read(
+        top_level: &Path,
+        refs: Refs,
+        recent_commits: usize,
+    ) -> Result<Self, GitError> {
         let (total, recent, divergences) = thread::scope(|scope| {
             let total = scope.spawn(|| match refs.head() {
                 Some(head) => ask(
@@ -35,7 +39,7 @@ impl Past {
                     Read::Log {
                         tip: &head.target,
                         without: None,
-                        limit: Some(RECENT_COMMITS),
+                        limit: Some(recent_commits),
                     },
                 ),
                 None => Ok(Vec::new()),

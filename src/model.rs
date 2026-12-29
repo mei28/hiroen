@@ -236,7 +236,7 @@ pub struct Overview {
     /// Everything that differs from the last commit, tracked files first, then untracked.
     pub changes: Vec<ChangedFile>,
     pub commit_total: usize,
-    /// The newest commits, at most [`RECENT_COMMITS`].
+    /// The newest commits, at most as many as the repository was told to list.
     pub recent: Vec<Commit>,
     /// The current branch first, then the most recent first.
     pub branches: Vec<Branch>,
@@ -244,6 +244,7 @@ pub struct Overview {
     pub worktrees: Vec<Worktree>,
 }
 
+/// How many commits the overview lists unless the configuration names another number.
 pub const RECENT_COMMITS: usize = 8;
 
 /// The two sides of a diff. A side on disk belongs to one work tree, by its top directory. A

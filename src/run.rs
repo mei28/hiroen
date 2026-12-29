@@ -41,8 +41,7 @@ use crate::{
 /// How long the first frame waits for the terminal to report its colors.
 const COLORS_TAKE_AT_MOST: Duration = Duration::from_millis(200);
 
-/// A refresh runs this often, or less often when one costs more than 1% of that time.
-const REFRESH_EVERY: Duration = Duration::from_secs(5);
+/// The wait after a refresh is at least this many times its CPU time, which is 1% of a core.
 const REST_PER_CPU_TIME: u32 = 100;
 
 /// How long an escape may be the start of a sequence before it is the Escape key.
@@ -164,6 +163,7 @@ struct Session<A> {
     /// Until then the first frame waits for the terminal's colors.
     colors_until: Option<Instant>,
     refreshes: Refreshes,
+    refresh_every: Duration,
     answer: Arc<A>,
     /// The running loads, each with the flag that tells its thread to stop.
     loads: HashMap<LoadId, Arc<AtomicBool>>,
@@ -209,6 +209,7 @@ where
             palette,
             colors_until,
             refreshes: Refreshes::Next(now.instant),
+            refresh_every: config.refresh_every,
             answer: Arc::new(answer),
             loads: HashMap::new(),
             sender,
@@ -370,7 +371,7 @@ where
                 self.refreshes = Refreshes::Running { cpu: cpu_time()? };
             }
             Refreshes::Running { cpu } if !self.app.is_refreshing() && self.loads.is_empty() => {
-                let rest = rest_after(cpu_time()?.saturating_sub(cpu));
+                let rest = rest_after(self.refresh_every, cpu_time()?.saturating_sub(cpu));
                 self.refreshes = Refreshes::Next(Instant::now() + rest);
             }
             Refreshes::Next(_) | Refreshes::Running { .. } => {}
@@ -399,8 +400,9 @@ fn now() -> Now {
     }
 }
 
-fn rest_after(cpu: Duration) -> Duration {
-    REFRESH_EVERY.max(cpu * REST_PER_CPU_TIME)
+/// The wait after a refresh that took this CPU time.
+fn rest_after(interval: Duration, cpu: Duration) -> Duration {
+    interval.max(cpu * REST_PER_CPU_TIME)
 }
 
 /// Of this process and of the children it has waited for.
@@ -416,6 +418,10 @@ fn cpu_time() -> io::Result<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rest_after(cpu: Duration) -> Duration {
+        super::rest_after(Config::default().refresh_every, cpu)
+    }
 
     #[test]
     fn refreshes_come_every_five_seconds_or_take_one_percent_of_a_core() {

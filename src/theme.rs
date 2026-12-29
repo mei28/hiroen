@@ -39,6 +39,104 @@ pub enum Tint {
     Removed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Background {
+    Selection,
+    /// Of a whole line of a diff.
+    Line(Tint),
+    /// Of the words in it that changed.
+    Words(Tint),
+}
+
+/// What has a color of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Text(Role),
+    Background(Background),
+}
+
+/// The parts by their names, each with its standard color of the terminal's palette. A background
+/// has none: it is mixed from what the terminal reports.
+const PARTS: [(&str, Part, Option<u8>); 28] = [
+    ("dim", Part::Text(Role::Dim), Some(8)),
+    ("heading", Part::Text(Role::Heading), Some(3)),
+    ("hunk", Part::Text(Role::Hunk), Some(6)),
+    ("frame", Part::Text(Role::Frame), Some(8)),
+    ("selection_bar", Part::Text(Role::Bar), Some(1)),
+    ("line_number", Part::Text(Role::LineNumber), Some(8)),
+    ("added", Part::Text(Role::Added), Some(2)),
+    ("removed", Part::Text(Role::Removed), Some(1)),
+    ("modified", Part::Text(Role::Modified), Some(4)),
+    ("renamed", Part::Text(Role::Renamed), Some(5)),
+    ("staged", Part::Text(Role::Staged), Some(6)),
+    ("merge_commit", Part::Text(Role::MergeCommit), Some(5)),
+    ("current", Part::Text(Role::Current), Some(2)),
+    ("local_branch", Part::Text(Role::LocalRef), Some(2)),
+    ("remote_branch", Part::Text(Role::RemoteRef), Some(4)),
+    ("tag", Part::Text(Role::TagRef), Some(3)),
+    ("error", Part::Text(Role::Error), Some(1)),
+    (
+        "syntax_comment",
+        Part::Text(Role::Syntax(Syntax::Comment)),
+        Some(8),
+    ),
+    (
+        "syntax_string",
+        Part::Text(Role::Syntax(Syntax::String)),
+        Some(2),
+    ),
+    (
+        "syntax_type",
+        Part::Text(Role::Syntax(Syntax::Type)),
+        Some(3),
+    ),
+    (
+        "syntax_function",
+        Part::Text(Role::Syntax(Syntax::Function)),
+        Some(4),
+    ),
+    (
+        "syntax_keyword",
+        Part::Text(Role::Syntax(Syntax::Keyword)),
+        Some(5),
+    ),
+    (
+        "syntax_constant",
+        Part::Text(Role::Syntax(Syntax::Constant)),
+        Some(6),
+    ),
+    (
+        "selection_background",
+        Part::Background(Background::Selection),
+        None,
+    ),
+    (
+        "added_background",
+        Part::Background(Background::Line(Tint::Added)),
+        None,
+    ),
+    (
+        "removed_background",
+        Part::Background(Background::Line(Tint::Removed)),
+        None,
+    ),
+    (
+        "added_words_background",
+        Part::Background(Background::Words(Tint::Added)),
+        None,
+    ),
+    (
+        "removed_words_background",
+        Part::Background(Background::Words(Tint::Removed)),
+        None,
+    ),
+];
+
+fn standard(part: Part) -> Option<Color> {
+    let (.., index) = PARTS.iter().find(|(_, known, _)| *known == part)?;
+    index.map(Color::Indexed)
+}
+
 pub type Rgb = (u8, u8, u8);
 
 /// The colors the terminal reported. A color it did not report is None.
@@ -86,19 +184,14 @@ impl Theme {
     }
 
     pub fn text(&self, role: Role) -> Style {
-        let color = |index| Style::new().fg(Color::Indexed(index));
-        match role {
-            Role::Plain => Style::new(),
-            Role::Strong => Style::new().add_modifier(Modifier::BOLD),
-            Role::Dim | Role::LineNumber | Role::Syntax(Syntax::Comment) => color(8),
-            Role::Frame => color(8).add_modifier(Modifier::DIM),
-            Role::Bar | Role::Removed | Role::Error => color(1),
-            Role::Added | Role::Current | Role::LocalRef | Role::Syntax(Syntax::String) => color(2),
-            Role::Heading => color(3).add_modifier(Modifier::BOLD),
-            Role::TagRef | Role::Syntax(Syntax::Type) => color(3),
-            Role::Modified | Role::RemoteRef | Role::Syntax(Syntax::Function) => color(4),
-            Role::Renamed | Role::MergeCommit | Role::Syntax(Syntax::Keyword) => color(5),
-            Role::Staged | Role::Hunk | Role::Syntax(Syntax::Constant) => color(6),
+        let style = match role {
+            Role::Strong | Role::Heading => Style::new().add_modifier(Modifier::BOLD),
+            Role::Frame => Style::new().add_modifier(Modifier::DIM),
+            _ => Style::new(),
+        };
+        match standard(Part::Text(role)) {
+            Some(color) => style.fg(color),
+            None => style,
         }
     }
 

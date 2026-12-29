@@ -5,6 +5,7 @@ use std::{
     fmt, fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use toml::{
@@ -12,12 +13,29 @@ use toml::{
     de::{DeString, DeTable, DeValue, Error},
 };
 
-use crate::keys::{Key, KeyError, Keys};
+use crate::{
+    keys::{Key, KeyError, Keys},
+    model::RECENT_COMMITS,
+};
 
 /// What a person can set. The default is hiroen without a file.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub keys: Keys,
+    /// How many commits the first screen lists.
+    pub recent_commits: usize,
+    /// The least time between two refreshes. An expensive one is followed by a longer wait.
+    pub refresh_every: Duration,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            keys: Keys::default(),
+            recent_commits: RECENT_COMMITS,
+            refresh_every: Duration::from_secs(5),
+        }
+    }
 }
 
 /// Where the file is. None when neither variable of the environment names a folder. A folder that
