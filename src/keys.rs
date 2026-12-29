@@ -321,19 +321,21 @@ impl Keys {
     /// What the footer explains, each with the first key of its action. What has no key is left out.
     pub fn hints(&self) -> Hints {
         let label = |action| self.first(action).map(Key::label);
+        let line = |hints: Vec<(Option<String>, &str)>| {
+            let hints = hints
+                .into_iter()
+                .filter_map(|(key, what)| Some(format!("{} {what}", key?)));
+            hints.collect::<Vec<_>>().join("   ")
+        };
         let page = |back: Option<String>, close: String| {
-            let hints = [
+            line(vec![
                 (self.select_label(), "select"),
                 (label(Action::Open), "open"),
                 (back, "back"),
                 (label(Action::NextGroup), "next section"),
                 (label(Action::Copy), "copy"),
                 (Some(close), "close"),
-            ];
-            let hints = hints
-                .into_iter()
-                .filter_map(|(key, what)| Some(format!("{} {what}", key?)));
-            hints.collect::<Vec<_>>().join("   ")
+            ])
         };
         let back = label(Action::Back).or_else(|| label(Action::Leave));
         let quit = label(Action::Quit).unwrap_or_else(|| CONTROL_C.label());

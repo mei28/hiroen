@@ -290,6 +290,7 @@ impl App {
         let toast = self.toast.as_ref();
         let toast = toast.filter(|toast| now.instant < toast.until);
         let message = toast.map(|toast| &toast.text).or(self.error.as_ref());
+        let footer = |hints| message.map_or(Footer::Hints(hints), Footer::Message);
         let hints = if nested {
             &self.hints.nested
         } else {
@@ -306,7 +307,7 @@ impl App {
             },
             selected: page.list.index(),
             top: page.list.top,
-            footer: message.map_or(Footer::Hints(hints), Footer::Message),
+            footer: footer(hints),
         }
     }
 
