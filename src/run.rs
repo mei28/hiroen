@@ -159,7 +159,7 @@ struct Session<A> {
     escape_until: Option<Instant>,
     shows_rgb: bool,
     /// Those of the configuration.
-    colors: Colors,
+    colors: Option<Colors>,
     palette: Palette,
     theme: Theme,
     /// Until then the first frame waits for the terminal's colors.
@@ -194,7 +194,9 @@ where
     ) -> io::Result<Self> {
         let now = now();
         let mut colors_until = None;
-        if setup.shows_rgb || config.colors.need_the_background() {
+        let colors = config.colors;
+        let depend_on_it = colors.as_ref().is_some_and(Colors::need_the_background);
+        if setup.shows_rgb || depend_on_it {
             screen.ask_for_colors()?;
             colors_until = Some(now.instant + COLORS_TAKE_AT_MOST);
         }
@@ -207,8 +209,8 @@ where
             parser: Parser::default(),
             escape_until: None,
             shows_rgb: setup.shows_rgb,
-            theme: Theme::with_colors(&palette, setup.shows_rgb, &config.colors),
-            colors: config.colors,
+            theme: theme(&palette, setup.shows_rgb, colors.as_ref()),
+            colors,
             palette,
             colors_until,
             refreshes: Refreshes::Next(now.instant),
@@ -286,7 +288,7 @@ where
                     Slot::Foreground => self.palette.foreground = Some(rgb),
                     Slot::Background => self.palette.background = Some(rgb),
                 }
-                self.theme = Theme::with_colors(&self.palette, self.shows_rgb, &self.colors);
+                self.theme = theme(&self.palette, self.shows_rgb, self.colors.as_ref());
                 None
             }
         };
@@ -389,6 +391,13 @@ where
         }
         self.colors_until = None;
         self.screen.draw(&self.app.view(now), &self.theme)
+    }
+}
+
+fn theme(palette: &Palette, shows_rgb: bool, colors: Option<&Colors>) -> Theme {
+    match colors {
+        Some(colors) => Theme::with_colors(palette, shows_rgb, colors),
+        None => Theme::without_colors(),
     }
 }
 

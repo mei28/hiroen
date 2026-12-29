@@ -26,7 +26,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub keys: Keys,
-    pub colors: Colors,
+    /// None leaves out every color, those of the terminal included.
+    pub colors: Option<Colors>,
     /// How many commits the first screen lists.
     pub recent_commits: usize,
     /// The least time between two refreshes. An expensive one is followed by a longer wait.
@@ -37,7 +38,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             keys: Keys::default(),
-            colors: Colors::default(),
+            colors: Some(Colors::default()),
             recent_commits: RECENT_COMMITS,
             refresh_every: Duration::from_secs(5),
         }
@@ -199,7 +200,7 @@ fn read_section(
 ) -> Result<(), Mistake> {
     match name.get_ref().as_ref() {
         "keys" => config.keys = keys(value)?,
-        "colors" => config.colors = colors(value)?,
+        "colors" => config.colors = Some(colors(value)?),
         "overview" => overview(value, config)?,
         "refresh" => refresh(value, config)?,
         other => {
@@ -568,7 +569,7 @@ mod tests {
             error = 255
             hunk = 0xc8
         "##;
-        let colors = parse(text).unwrap().colors.always;
+        let colors = parse(text).unwrap().colors.unwrap().always;
         for (name, expected) in [
             ("added", Color::Indexed(10)),
             ("heading", Color::Rgb(0xd9, 0xa9, 0x3c)),
@@ -593,7 +594,7 @@ mod tests {
                 always,
                 dark,
                 light,
-            } = parse(&text).unwrap().colors;
+            } = parse(&text).unwrap().colors.unwrap();
             let colors = [always, dark, light].map(|colors| color_of(name, &colors));
             assert_eq!(
                 colors,

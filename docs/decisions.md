@@ -208,8 +208,9 @@ the worktree, and git fails instead. This has two costs:
   200 ms, as it does with RGB.
 - Each background is set, mixed or missing on its own. Without its own background, a selected line of a diff
   takes that of the selected row, so that the selection can always be seen.
-- With `NO_COLOR`, hiroen checks the file and then drops its colors. crossterm would write none of them, and
-  a background for the selected row would only take the place of the reverse video that hiroen asks for.
+- With `NO_COLOR`, hiroen checks the file and then uses no color at all, not even the standard ones. crossterm
+  would leave them out, but it writes a reset in place of each one, and that ended the reverse video of the
+  selected row and the bold of the headings.
 - A file that sets a standard color is equal to one that does not name it. The test that compares the README
   with the program needs this.
 

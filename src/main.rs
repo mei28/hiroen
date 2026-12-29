@@ -14,7 +14,6 @@ use hiroen::{
     run::{Setup, run_with},
     terminal::Screen,
     text,
-    theme::Colors,
 };
 
 const HELP: &str = "\
@@ -93,7 +92,7 @@ fn show(directory: PathBuf) -> Result<(), Box<dyn Error>> {
         None => Config::default(),
     };
     if no_color() {
-        config.colors = Colors::default();
+        config.colors = None;
     }
     let repository = Repository::discover(&directory)?.with_recent_commits(config.recent_commits);
     let top_level = repository.top_level();
@@ -116,7 +115,7 @@ fn shows_rgb() -> bool {
     matches!(depth.as_deref(), Ok("truecolor" | "24bit")) && !no_color()
 }
 
-/// crossterm writes no color then.
+/// The person wants none, and crossterm writes none.
 fn no_color() -> bool {
     env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
 }

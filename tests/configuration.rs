@@ -245,22 +245,30 @@ fn without_rgb_the_terminal_is_asked_for_its_colors_only_when_the_file_depends_o
     }
 }
 
-/// crossterm writes no color then, so a selection that the file sets would not be seen. Without one
-/// hiroen asks for reverse video. The screen does not show that: for each color it leaves out,
-/// crossterm writes a sequence that ends the reverse video too.
+/// Reverse video and bold are no colors, so they stay, with and without colors in the file.
 #[test]
-fn no_color_leaves_out_the_colors_of_the_file() {
-    let settings = Settings::new(COLORS);
-    let mut environment = settings.environment().to_vec();
-    environment.push(("NO_COLOR", OsStr::new("1")));
+fn no_color_leaves_out_every_color_and_nothing_else() {
     let repository = repository();
-    let mut terminal = Terminal::open(&repository.root(), &environment);
-    wait_for_selected(&mut terminal, "a.txt");
-    let written = String::from_utf8_lossy(&terminal.written);
-    assert!(!written.contains(QUESTION), "no color depends on it");
-    let (before, _) = written.split_once('▎').unwrap();
-    let (_, style) = before.rsplit_once('H').unwrap();
-    assert!(style.contains("\x1b[7m"), "the selected row has {style:?}");
+    for content in [COLORS, ""] {
+        let settings = Settings::new(content);
+        let mut environment = settings.environment().to_vec();
+        environment.push(("NO_COLOR", OsStr::new("1")));
+        let mut terminal = Terminal::open(&repository.root(), &environment);
+        wait_for_selected(&mut terminal, "a.txt");
+        let written = String::from_utf8_lossy(&terminal.written);
+        assert!(!written.contains(QUESTION), "no color depends on it");
+        assert!(terminal.cell("CHANGES").bold(), "a heading");
+        for (text, is_selected) in [("a.txt", true), ("+1", true), ("b.txt", false)] {
+            let cell = terminal.cell(text);
+            assert_eq!(cell.inverse(), is_selected, "{text} with {content:?}");
+            assert_eq!(cell.fgcolor(), Color::Default, "{text}");
+            assert_eq!(cell.bgcolor(), Color::Default, "{text}");
+        }
+        // The new file has one added line, which is selected.
+        terminal.press(key::RIGHT);
+        terminal.wait_for("one line");
+        assert!(terminal.cell("one line").inverse(), "a line of a diff");
+    }
 }
 
 #[test]

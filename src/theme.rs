@@ -265,6 +265,14 @@ impl Theme {
         Self::with_colors(palette, shows_rgb, &Colors::default())
     }
 
+    /// Only bold, dimmed, underlined and reversed text. It is not enough that crossterm leaves the
+    /// colors out: it writes a reset in place of each one, which would end these too.
+    pub fn without_colors() -> Self {
+        Self {
+            colors: HashMap::new(),
+        }
+    }
+
     pub fn with_colors(palette: &Palette, shows_rgb: bool, set: &Colors) -> Self {
         // For what `set` has only in a form that the terminal does not show.
         let mut colors = standard();
