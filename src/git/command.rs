@@ -37,6 +37,9 @@ pub(super) enum Read<'a> {
         without: Option<&'a Sha>,
         limit: Option<usize>,
     },
+    /// Every commit of HEAD, newest first. Fails before the first one. It asks for no `tip`, so it can
+    /// run beside the read that tells whether there is one.
+    HeadLog,
     /// The commits of `tip` that changed one file, each with what it did to the file, and all merges.
     /// git goes on past a rename, and past a copy too.
     FileLog {
@@ -231,17 +234,8 @@ impl Read<'_> {
                 tip,
                 without,
                 limit,
-            } => {
-                let limit = limit.map(|limit| format!("--max-count={limit}"));
-                let without = without.map(|commit| format!("^{}", commit.as_str()));
-                words(["log", "-z", "--no-color", COMMIT_FORMAT])
-                    .into_iter()
-                    .chain(limit.map(OsString::from))
-                    .chain(words(["--end-of-options", tip.as_str()]))
-                    .chain(without.map(OsString::from))
-                    .chain(words(["--"]))
-                    .collect()
-            }
+            } => log(tip.as_str(), without, limit),
+            Read::HeadLog => log("HEAD", None, None),
             Read::FileLog { tip, path } => [
                 words(["log", "-z", "--follow", COMMIT_FORMAT]),
                 words(DIFF_OPTIONS),
@@ -311,6 +305,18 @@ impl Read<'_> {
             Read::ContentNames { paths } => [words(["hash-object", "--"]), names(paths)].concat(),
         }
     }
+}
+
+fn log(tip: &str, without: Option<&Sha>, limit: Option<usize>) -> Vec<OsString> {
+    let limit = limit.map(|limit| format!("--max-count={limit}"));
+    let without = without.map(|commit| format!("^{}", commit.as_str()));
+    words(["log", "-z", "--no-color", COMMIT_FORMAT])
+        .into_iter()
+        .chain(limit.map(OsString::from))
+        .chain(words(["--end-of-options", tip]))
+        .chain(without.map(OsString::from))
+        .chain(words(["--"]))
+        .collect()
 }
 
 fn diff<const N: usize>(
