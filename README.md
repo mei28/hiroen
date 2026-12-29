@@ -91,6 +91,43 @@ hiroen ~/src/x  # another one
 
 Outside a repository, hiroen prints the reason and exits with status 1.
 
+## Rex
+
+In the [Rex](https://www.superlogical.com/rex) terminal, `rex/hiroen.lua` adds the action **Toggle hiroen**
+to the command palette. It opens hiroen in a pane that floats over the window, for the repository of the
+focused pane. Running it again closes that pane, and so does `q`.
+
+Install hiroen as above, then download the file:
+
+```sh
+curl -fsSL --create-dirs -o ~/.config/rex/plugins/hiroen/init.lua https://raw.githubusercontent.com/mei28/hiroen/main/rex/hiroen.lua
+```
+
+Load it in `~/.config/rex/init.lua`:
+
+```lua
+require("plugins.hiroen").setup()
+```
+
+Then reload Rex's configuration:
+
+```sh
+rex config reload
+```
+
+This binds no key. To bind one, name it in `key`, the only option:
+
+```lua
+require("plugins.hiroen").setup({ key = "ctrl+alt+g" })
+```
+
+The action needs hiroen and git on the `PATH` that your shell sets. To read it, the first run after a
+reload starts your shell once (`$SHELL -l -i`) and waits for it. If hiroen is not on that `PATH`, or the
+pane's folder is not in a repository, the floating pane says so and what to do next.
+
+The action was tested with Rex 1.0.1 on macOS. It opens folders on the computer where Rex loaded the file.
+In a session on another machine it fails with a message.
+
 ## What it does not touch
 
 hiroen reads through the `git` program and starts nothing else itself. It tells git not to refresh the
