@@ -297,20 +297,35 @@ impl App {
 
     /// Returns the error that the page itself does not show.
     fn show(&mut self, load: LoadId, answer: Result<Answer, GitError>, now: Now) -> Option<Span> {
-        let body = self.body;
-        let home = self.home.clone();
-        let page = self.pages_mut().find(|page| page.load == Some(load))?;
-        let error = page.receive(load, answer, home.as_deref(), now.unix, body);
+        let home = self.home.as_deref();
+        let waits = |page: &&mut Page| page.load == Some(load);
+        if let Some(page) = self.nested.iter_mut().find(waits) {
+            let error = page.receive(load, answer, home, now.unix, self.body);
+            page.narrow(None, self.body);
+            return error;
+        }
+        let mut first_screen = iter::once(&mut self.overview).chain(&mut self.everything);
+        let page = first_screen.find(waits)?;
+        let error = page.receive(load, answer, home, now.unix, self.body);
         self.gather(now.unix);
-        self.narrow();
+        self.overview.narrow(self.everything.as_ref(), self.body);
         error
     }
 
     /// Puts together what a search on the first screen looks through, from the two answers it needs.
+    ///
+    /// While one of the two is asked again, the rows stay. A file that was just added to the index
+    /// is not untracked in the one answer any more and not tracked in the other one yet, so its row
+    /// would go and take the selection with it.
     fn gather(&mut self, now: Timestamp) {
         let Some(everything) = &mut self.everything else {
             return;
         };
+        let is_waiting = self.overview.load.is_some() || everything.load.is_some();
+        let has_rows = everything.list.rows.iter().any(is_item);
+        if is_waiting && has_rows {
+            return;
+        }
         if let (State::Overview(overview), State::Contents(contents)) =
             (&self.overview.state, &everything.state)
         {
@@ -463,12 +478,14 @@ impl App {
     }
 
     fn click(&mut self, y: u16, now: Now) -> Vec<Effect> {
-        if !self.body.rows().any(|line| line.y == y) {
+        // The rows are at the bottom of the body, below the line of a search.
+        let bottom = usize::from(self.body.bottom());
+        let (list, height) = self.list_mut();
+        let first = bottom - height;
+        if !(first..bottom).contains(&usize::from(y)) {
             return vec![];
         }
-        let row = usize::from(y - self.body.y);
-        let (list, height) = self.list_mut();
-        let index = list.top + row;
+        let index = list.top + usize::from(y) - first;
         let clicked = list.rows.get(index).and_then(Row::id).cloned();
         if clicked.is_none() {
             return vec![];

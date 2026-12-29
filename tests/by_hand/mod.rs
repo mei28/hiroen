@@ -317,6 +317,7 @@ pub fn patch_between() -> Patch {
 }
 
 /// What git would answer. A test changes `overview`, `patch` or `failure` and refreshes.
+#[derive(Clone)]
 pub struct World {
     /// Its name in the header.
     pub repository: &'static str,
@@ -377,7 +378,7 @@ impl World {
             ),
             Query::File { .. } => Answer::File(self.file_history.clone()),
             Query::Commit(sha) => {
-                let mut commits = self.overview.recent.iter();
+                let mut commits = self.overview.recent.iter().chain(&self.older);
                 let found = commits.find(|commit| commit.sha == *sha).cloned();
                 let found = found.unwrap_or_else(|| commit(&sha.as_str()[..7], DAY, "a commit"));
                 Answer::Commit(CommitDetail {

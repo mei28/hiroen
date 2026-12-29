@@ -49,6 +49,20 @@ pub fn prefix(text: &str, room: usize) -> (&str, usize) {
     (text, used)
 }
 
+/// The longest end of `text` that fits into `room` cells.
+pub fn suffix(text: &str, room: usize) -> &str {
+    let mut used = 0;
+    let mut start = text.len();
+    for (before, grapheme) in text.grapheme_indices(true).rev() {
+        used += usize::from(grapheme.cell_width());
+        if used > room {
+            break;
+        }
+        start = before;
+    }
+    &text[start..]
+}
+
 /// `text` without its last grapheme, which can be several characters.
 pub fn without_last(text: &str) -> &str {
     let last = text.grapheme_indices(true).next_back();
@@ -195,6 +209,15 @@ mod tests {
         assert_eq!(prefix("👨‍👩‍👧x", 1), ("", 0));
         assert_eq!(prefix("e\u{301}x", 1), ("e\u{301}", 1));
         assert_eq!(prefix("abc", 0), ("", 0));
+    }
+
+    #[test]
+    fn a_suffix_never_splits_a_wide_character_or_a_grapheme() {
+        assert_eq!(suffix("日本語", 6), "日本語");
+        assert_eq!(suffix("日本語", 5), "本語");
+        assert_eq!(suffix("x👨‍👩‍👧", 1), "");
+        assert_eq!(suffix("xe\u{301}", 1), "e\u{301}");
+        assert_eq!(suffix("abc", 0), "");
     }
 
     /// What git 2.56.1 printed for `%cr` with GIT_TEST_DATE_NOW, without its " ago".

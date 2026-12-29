@@ -2029,3 +2029,334 @@ fn a_search_lists_what_matches_under_the_headings_that_have_something() {
         ),
     );
 }
+
+/// The rows below the typed line, each up to its first gap.
+fn found_by(world: World, text: &str) -> Vec<String> {
+    let mut session = Session::open(world, 100, 34);
+    search(&mut session, text);
+    let rows = session.lines()[3..32].to_vec();
+    let rows = rows
+        .iter()
+        .map(|row| row.trim_start_matches(['▎', ' ', '●']))
+        .filter(|row| !row.is_empty());
+    let up_to_a_gap = |row: &str| row.split("  ").next().unwrap().to_owned();
+    rows.map(up_to_a_gap).collect()
+}
+
+/// The space in the last text is the wide one of a Japanese keyboard.
+#[test]
+fn a_search_does_not_tell_capitals_and_takes_words_in_any_order() {
+    let expected = [
+        "FILES 2",
+        ".config/nix/pkgs/rex-explorer-float.patch",
+        ".config/rex/float.lua",
+        "COMMITS 1",
+        "refactor(rex): move the float toggle out of diffdeck.lua",
+    ];
+    for text in [
+        "float rex",
+        "REX Float",
+        "  rex   fLOAt ",
+        "rex\u{3000}float",
+    ] {
+        assert_eq!(found_by(World::new(), text), expected, "{text:?}");
+    }
+}
+
+/// Every one of these files has `rex` in its path, and the last three only in the folder.
+#[test]
+fn files_come_by_how_many_words_are_in_their_names_and_then_by_their_paths() {
+    let files = |text| {
+        let mut found = found_by(World::new(), text);
+        let end = found.iter().position(|row| row.starts_with("COMMITS"));
+        found.truncate(end.unwrap_or(found.len()));
+        found
+    };
+    assert_eq!(
+        files("rex"),
+        [
+            "FILES 6",
+            ".config/nix/pkgs/rex-explorer-float.patch",
+            ".config/nix/pkgs/rex-explorer.nix",
+            "docs/rex.md",
+            ".config/rex/explorer.lua",
+            ".config/rex/float.lua",
+            ".config/rex/git.lua",
+        ]
+    );
+    assert_eq!(
+        files("rex/ .lua"),
+        [
+            "FILES 3",
+            ".config/rex/explorer.lua",
+            ".config/rex/float.lua",
+            ".config/rex/git.lua",
+        ],
+        "a word can go across the end of the folders"
+    );
+}
+
+/// The last two are the start of the SHA. A person never copies a part from its middle.
+#[test]
+fn a_commit_is_found_by_its_title_its_body_its_author_and_the_start_of_its_sha() {
+    let commit = ["COMMITS 1", "docs(nvim): name the plugins"];
+    let sha = sha("fe11aa0");
+    for text in ["name the plugins", "sakura", "MORI nvim", "fe11", "FE11AA0"] {
+        assert_eq!(found_by(World::new(), text), commit, "{text}");
+    }
+    assert_eq!(found_by(World::new(), sha.as_str()), commit);
+    assert_eq!(found_by(World::new(), "e11aa0"), ["Nothing matches"]);
+    assert_eq!(
+        found_by(World::new(), "stale 2019"),
+        ["COMMITS 1", "fix(nvim): start again"],
+        "both words are in the body"
+    );
+}
+
+/// The home folder is not on the screen, and would find every worktree.
+#[test]
+fn a_worktree_is_found_by_its_branch_and_by_its_path_as_the_row_has_it() {
+    let one = ["WORKTREES 1", "i13-herdrex-trial"];
+    assert_eq!(found_by(World::new(), "herdrex-trial"), one);
+    assert_eq!(
+        found_by(World::new(), "~/dotfiles/.bonsai"),
+        ["WORKTREES 2", "i12-yazi-float", "i13-herdrex-trial"]
+    );
+    assert_eq!(found_by(World::new(), "/home/mei"), ["Nothing matches"]);
+    let mut world = World::new();
+    world.overview.worktrees[2].branch = None;
+    let detached = ["WORKTREES 1", "detached"];
+    assert_eq!(found_by(world, "trial detached"), detached);
+}
+
+/// The row that leads to all commits stands for none of them.
+#[test]
+fn the_row_below_the_commits_is_not_found() {
+    assert_eq!(found_by(World::new(), "1335"), ["Nothing matches"]);
+}
+
+#[test]
+fn a_file_is_found_as_long_as_it_is_on_disk() {
+    let mut world = World::new();
+    world.overview.changes[4].kind = ChangeKind::Deleted;
+    let paths = |text| found_by(world.clone(), text);
+    assert_eq!(paths("docs/rex.md"), ["Nothing matches"]);
+    assert_eq!(paths("git.lua"), ["FILES 1", ".config/rex/git.lua"]);
+
+    // Out of the index, and still there.
+    let untracked = file("docs/rex.md", ChangeKind::Untracked, 7, 0);
+    world.overview.changes.push(untracked);
+    let paths = |text| found_by(world.clone(), text);
+    assert_eq!(paths("docs/rex.md"), ["FILES 1", "docs/rex.md"]);
+}
+
+#[test]
+fn another_text_selects_the_first_row_again() {
+    let mut session = Session::open(World::new(), 100, 12);
+    search(&mut session, "re");
+    let first = session.selected();
+    session.press_all([Down; 9]);
+    session.app.type_text("x");
+    assert_eq!(session.selected(), first);
+    assert_eq!(session.lines()[2..4], ["  /rex▏", "  FILES 6"]);
+    session.press_all([Down; 9]);
+    session.app.erase();
+    assert_eq!(session.selected(), first);
+}
+
+#[test]
+fn left_leads_from_a_result_back_to_the_same_search() {
+    for (text, header) in [
+        ("rex", ".config/nix/pkgs/rex-explorer.nix"),
+        ("nvim", "COMMIT  1d0cf2a   mei  4w"),
+        ("ebi", "BRANCH  ebi   ↑2 ↓522  from main"),
+        (
+            "i1",
+            "WORKTREE  i13-herdrex-trial   ↑2 ↓2  from main   ~/dot",
+        ),
+    ] {
+        for back in [Back, Leave] {
+            let mut session = Session::open(World::new(), 100, 9);
+            search(&mut session, text);
+            session.press(Down);
+            let before = session.lines();
+            session.press(Open);
+            let page = session.lines();
+            let opened = page[0].starts_with(&format!("  dotfiles › {header}"));
+            assert!(opened, "{text}: {}", page[0]);
+            assert!(!page[2].contains('▏') && !session.app.is_typing());
+            assert_eq!(session.press(back), []);
+            assert_screen(session.lines(), before);
+            assert!(session.app.is_typing());
+        }
+    }
+}
+
+/// A commit is added, one file goes, and the selected one is as in the last commit now.
+#[test]
+fn a_refresh_keeps_the_text_and_the_row_of_a_search() {
+    let mut session = Session::open(World::new(), 100, 34);
+    search(&mut session, "rex");
+    session.press_all([Down; 4]);
+    assert_eq!(session.selected(), ".config/rex/float.lua");
+    let new = commit("abcdef0", MINUTE, "feat(rex): the newest of all");
+    session.world.overview.recent.insert(0, new);
+    session.world.overview.changes.remove(3);
+    session.world.overview.changes[0].kind = ChangeKind::Deleted;
+    session.refresh();
+    let lines = session.lines();
+    assert_eq!(lines[2..4], ["  /rex▏", "  FILES 5"]);
+    assert_eq!(session.selected(), ".config/rex/float.lua");
+    assert!(lines.iter().any(|line| line.contains("the newest of all")));
+}
+
+/// The page on top is read as before, and the overview below it. The search has the new overview
+/// when the person comes back.
+#[test]
+fn a_refresh_below_an_opened_result_reaches_the_search() {
+    let mut session = Session::open(World::new(), 100, 34);
+    search(&mut session, "rex");
+    session.press_all([Down, Open]);
+    let new = file("src/rex.rs", ChangeKind::Untracked, 1, 0);
+    session.world.overview.changes.push(new);
+    session.refresh();
+    session.press(Back);
+    assert_eq!(session.lines()[3], "  FILES 7");
+    assert_eq!(session.selected(), ".config/nix/pkgs/rex-explorer.nix");
+}
+
+/// The overview says that a file is not untracked any more, and the other answer that it is tracked
+/// now, or the other way round. Between the two the file would be in neither.
+#[test]
+fn a_file_that_is_added_or_taken_out_of_the_index_stays_selected() {
+    let path = ".config/rex/git.lua";
+    let tracked = |world: &mut World| {
+        world.overview.changes.pop();
+        world.tracked.push(RepoPath::new(path));
+    };
+    for overview_comes_first in [true, false] {
+        for is_added in [true, false] {
+            let mut world = World::new();
+            if !is_added {
+                tracked(&mut world);
+            }
+            let mut session = Session::open(world, 100, 34);
+            search(&mut session, "rex");
+            session.press_all([Down; 5]);
+            assert_eq!(session.selected(), path);
+            session.world = World::new();
+            if is_added {
+                tracked(&mut session.world);
+            }
+            session.hold = true;
+            session.refresh();
+            assert_eq!(session.held.len(), 2);
+            let first = session.held.iter().position(|(_, query)| {
+                let is_overview = *query == Query::Overview;
+                is_overview == overview_comes_first
+            });
+            let (load, query) = session.held.remove(first.unwrap());
+            let answer = session.world.answer(&query);
+            session.app.receive(load, answer, session.now());
+            assert_eq!(session.selected(), path, "after one answer");
+            session.answer_held();
+            assert_eq!(session.selected(), path, "after both");
+        }
+    }
+}
+
+#[test]
+fn a_click_hits_the_rows_below_the_typed_line() {
+    let mut session = Session::open(World::new(), 100, 9);
+    search(&mut session, "rex");
+    session.press(Click { y: 5 });
+    assert_eq!(session.selected(), ".config/nix/pkgs/rex-explorer.nix");
+    let before = session.lines();
+    for nothing in [2, 3, 8] {
+        session.press(Click { y: nothing });
+        assert_screen(session.lines(), before.clone());
+    }
+    session.press(Click { y: 5 });
+    assert!(session.lines()[0].ends_with("› .config/nix/pkgs/rex-explorer.nix"));
+}
+
+#[test]
+fn the_typed_line_stays_while_the_rows_below_it_scroll() {
+    let mut session = Session::open(World::new(), 100, 9);
+    search(&mut session, "rex");
+    session.press_all([Down; 8]);
+    let lines = session.lines();
+    assert_eq!(lines[2], "  /rex▏");
+    // The ninth row that can be selected, with one more below it.
+    let ninth = "▎   ● refactor(rex): let other actions";
+    assert!(lines[5].starts_with(ninth), "{lines:#?}");
+    session.press(Last);
+    let lines = session.lines();
+    assert_eq!(lines[2], "  /rex▏");
+    assert!(lines[6].starts_with("▎     i13-herdrex-trial"));
+    assert!(lines[8].ends_with("100%"), "{lines:#?}");
+}
+
+/// 33 columns are left between the slash with the dots and the mark.
+#[test]
+fn a_text_that_is_too_long_shows_its_end() {
+    let mut session = Session::open(World::new(), 40, 9);
+    let letters = "abcdefghij".repeat(4);
+    search(&mut session, &letters[..34]);
+    assert_eq!(session.lines()[2], format!("  /{}▏", &letters[..34]));
+    session.app.type_text("X");
+    let end = &letters[2..34];
+    assert_eq!(session.lines()[2], format!("  /…{end}X▏"));
+
+    session.press_all([Leave]);
+    search(&mut session, &"広縁の椅子".repeat(8));
+    let end = format!("子{}", "広縁の椅子".repeat(3));
+    assert_eq!(session.lines()[2], format!("  /…{end}▏"));
+}
+
+#[test]
+fn every_action_works_on_a_search_at_every_size() {
+    for (width, height) in [
+        (100, 30),
+        (20, 3),
+        (20, 10),
+        (100, 1),
+        (3, 5),
+        (1, 1),
+        (0, 0),
+    ] {
+        for text in ["", "rex", "zzz"] {
+            for first in EVERY_ACTION {
+                let mut session = Session::open(World::new(), width, height);
+                search(&mut session, text);
+                session.draw();
+                session.press(first);
+                session.draw();
+                session.app.type_text("日");
+                session.draw();
+                session.app.erase();
+                session.draw();
+                session.resize(height, width);
+                session.press(Leave);
+                session.draw();
+            }
+        }
+    }
+}
+
+#[test]
+fn the_list_of_keys_over_a_search_takes_the_keys_and_leads_back_to_it() {
+    let mut session = Session::open(World::new(), 100, 14);
+    search(&mut session, "rex");
+    session.press_all([Down; 7]);
+    let before = session.lines();
+    session.press(Help);
+    assert!(!session.app.is_typing());
+    session.press_all([Down, Last, Search]);
+    let lines = session.lines();
+    assert_eq!(lines[0], "  dotfiles › KEYS");
+    assert!(lines[13].starts_with("  ← back   q close"));
+    assert_eq!(session.press(Leave), []);
+    assert!(session.app.is_typing());
+    assert_screen(session.lines(), before);
+}

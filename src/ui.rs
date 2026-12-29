@@ -99,14 +99,24 @@ impl Canvas<'_> {
         self.put(area, &[line], None);
     }
 
-    /// What is typed, and a mark where the next character goes.
+    /// What is typed, and a mark where the next character goes. Of a long text the end shows, where
+    /// a person types.
     fn search(&mut self, area: Rect, text: &str) {
+        let area = within_margins(area);
+        // The slash and the mark take a column each.
+        let room = usize::from(area.width).saturating_sub(2);
+        let text = text::clean(text);
+        let (dots, end) = if text::width(&text) > room {
+            ("…", text::suffix(&text, room.saturating_sub(1)))
+        } else {
+            ("", text.as_str())
+        };
         let spans = [
-            Span::new(Role::Dim, "/"),
-            Span::new(Role::Plain, text),
+            Span::new(Role::Dim, format!("/{dots}")),
+            Span::new(Role::Plain, end),
             Span::new(Role::Bar, "▏"),
         ];
-        self.put(within_margins(area), &spans, None);
+        self.put(area, &spans, None);
     }
 
     fn row(&mut self, area: Rect, row: &Row, selected: bool) {
