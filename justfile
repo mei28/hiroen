@@ -28,7 +28,7 @@ install:
 bench directory=".":
     cargo bench --bench latency -- {{directory}}
 
-# What CI would run, on the files git knows: fmt, clippy, tests and nix build.
+# What CI runs, on the files git knows: fmt, clippy, tests and nix build.
 check-nix:
     nix flake check -L
     nix build
