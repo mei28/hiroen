@@ -240,6 +240,8 @@ fn isolation() -> Vec<(&'static str, OsString)> {
         // Long ago, so that no age changes while a test runs.
         ("GIT_AUTHOR_DATE", "2020-01-01T00:00:00Z"),
         ("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z"),
+        // A folder that does not exist, so that nobody's own configuration changes a test.
+        ("XDG_CONFIG_HOME", "/nonexistent"),
     ]
     .map(|(name, value)| (name, value.into()))
     .into()

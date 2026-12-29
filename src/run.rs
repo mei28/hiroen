@@ -25,8 +25,10 @@ use signal_hook::{
 
 use crate::{
     app::{App, Effect, LoadId, Now},
+    config::Config,
     git::GitError,
-    highlight, keys,
+    highlight,
+    keys::{self, Keys},
     model::{Answer, Patch, Query, SyntaxSpans, Timestamp},
     terminal::{
         Reader, Screen,
@@ -75,10 +77,18 @@ pub fn run<A>(screen: Screen, setup: Setup, answer: A) -> io::Result<()>
 where
     A: Fn(&Query) -> Result<Answer, GitError> + Send + Sync + 'static,
 {
+    run_with(Config::default(), screen, setup, answer)
+}
+
+/// The same with the settings of the person.
+pub fn run_with<A>(config: Config, screen: Screen, setup: Setup, answer: A) -> io::Result<()>
+where
+    A: Fn(&Query) -> Result<Answer, GitError> + Send + Sync + 'static,
+{
     let (sender, messages) = mpsc::channel();
     watch_input(screen.reader()?, sender.clone())?;
     watch_signals(sender.clone())?;
-    let mut session = Session::start(screen, setup, answer, sender)?;
+    let mut session = Session::start(config, screen, setup, answer, sender)?;
     loop {
         let first = wait(&messages, session.wakes_at());
         for message in first.into_iter().chain(messages.try_iter()) {
@@ -145,6 +155,7 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
 struct Session<A> {
     screen: Screen,
     app: App,
+    keys: Keys,
     parser: Parser,
     escape_until: Option<Instant>,
     shows_rgb: bool,
@@ -173,6 +184,7 @@ where
 {
     /// Asks the terminal for its colors and git for the overview, at the same time.
     fn start(
+        config: Config,
         mut screen: Screen,
         setup: Setup,
         answer: A,
@@ -185,8 +197,10 @@ where
             colors_until = Some(now.instant + COLORS_TAKE_AT_MOST);
         }
         let palette = Palette::default();
+        let app = App::new(&setup.repository, setup.home, ui::body(screen.area()), now);
         let mut session = Self {
-            app: App::new(&setup.repository, setup.home, ui::body(screen.area()), now),
+            app: app.with_hints(config.keys.hints()),
+            keys: config.keys,
             screen,
             parser: Parser::default(),
             escape_until: None,
@@ -256,7 +270,7 @@ where
 
     fn handle_input(&mut self, input: Input) -> io::Result<ControlFlow<()>> {
         let action = match input {
-            Input::Key(key) => keys::action(&key),
+            Input::Key(key) => self.keys.action(&key),
             Input::Mouse(mouse) => keys::mouse_action(&mouse),
             Input::Attributes => {
                 self.colors_until = None;

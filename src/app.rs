@@ -12,6 +12,7 @@ use ratatui::layout::Rect;
 
 use crate::{
     git::GitError,
+    keys::{Hints, Keys},
     model::{Answer, DiffRange, Patch, PatchLine, Query, RepoPath, SyntaxSpans, Timestamp},
     rows::{self, Item, Kind, Open, Row, RowId, Span},
     text,
@@ -82,7 +83,8 @@ pub struct View<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Footer<'a> {
-    Hints,
+    /// The keys of the page.
+    Hints(&'a str),
     Message(&'a Span),
 }
 
@@ -95,6 +97,7 @@ const LOADING_SHOWS_AFTER: Duration = Duration::from_millis(60);
 pub struct App {
     repository: String,
     home: Option<PathBuf>,
+    hints: Hints,
     body: Rect,
     overview: Page,
     /// The pages opened from the overview, the top one last.
@@ -121,11 +124,12 @@ struct Toast {
 }
 
 impl App {
-    /// `body` is the part of the screen that holds the rows.
+    /// `body` is the part of the screen that holds the rows. The footer explains the standard keys.
     pub fn new(repository: &str, home: Option<PathBuf>, body: Rect, now: Now) -> Self {
         Self {
             repository: repository.to_owned(),
             home,
+            hints: Keys::default().hints(),
             body,
             overview: Page::new(Query::Overview, vec![], now),
             nested: vec![],
@@ -135,6 +139,10 @@ impl App {
             error: None,
             toast: None,
         }
+    }
+
+    pub fn with_hints(self, hints: Hints) -> Self {
+        Self { hints, ..self }
     }
 
     pub fn resize(&mut self, body: Rect) {
@@ -282,6 +290,11 @@ impl App {
         let toast = self.toast.as_ref();
         let toast = toast.filter(|toast| now.instant < toast.until);
         let message = toast.map(|toast| &toast.text).or(self.error.as_ref());
+        let hints = if nested {
+            &self.hints.nested
+        } else {
+            &self.hints.first_page
+        };
         View {
             repository: &self.repository,
             nested,
@@ -293,7 +306,7 @@ impl App {
             },
             selected: page.list.index(),
             top: page.list.top,
-            footer: message.map_or(Footer::Hints, Footer::Message),
+            footer: message.map_or(Footer::Hints(hints), Footer::Message),
         }
     }
 

@@ -6,37 +6,127 @@ use ratatui::crossterm::event::{
 
 use crate::app::Action;
 
-const PLAIN: KeyModifiers = KeyModifiers::NONE;
-
-const KEYS: [(KeyModifiers, KeyCode, Action); 21] = [
-    (PLAIN, KeyCode::Up, Action::Up),
-    (PLAIN, KeyCode::Char('k'), Action::Up),
-    (PLAIN, KeyCode::Down, Action::Down),
-    (PLAIN, KeyCode::Char('j'), Action::Down),
-    (PLAIN, KeyCode::Right, Action::Open),
-    (PLAIN, KeyCode::Char('l'), Action::Open),
-    (PLAIN, KeyCode::Enter, Action::Open),
-    (PLAIN, KeyCode::Left, Action::Back),
-    (PLAIN, KeyCode::Char('h'), Action::Back),
-    (PLAIN, KeyCode::Esc, Action::Leave),
-    (PLAIN, KeyCode::Char('q'), Action::Quit),
-    (KeyModifiers::CONTROL, KeyCode::Char('c'), Action::Quit),
-    (PLAIN, KeyCode::Tab, Action::NextGroup),
-    (PLAIN, KeyCode::BackTab, Action::PreviousGroup),
-    (PLAIN, KeyCode::Char('g'), Action::First),
-    (PLAIN, KeyCode::Char('G'), Action::Last),
-    (PLAIN, KeyCode::PageUp, Action::PageUp),
-    (PLAIN, KeyCode::PageDown, Action::PageDown),
-    (PLAIN, KeyCode::Char(' '), Action::PageDown),
-    (PLAIN, KeyCode::Char('y'), Action::Copy),
-    (PLAIN, KeyCode::Char('r'), Action::Refresh),
+/// The keys of each action when nothing else is set. None of them needs a modifier.
+const STANDARD: [(Action, &[KeyCode]); 14] = [
+    (Action::Up, &[KeyCode::Up, KeyCode::Char('k')]),
+    (Action::Down, &[KeyCode::Down, KeyCode::Char('j')]),
+    (Action::PageUp, &[KeyCode::PageUp]),
+    (Action::PageDown, &[KeyCode::PageDown, KeyCode::Char(' ')]),
+    (Action::First, &[KeyCode::Char('g')]),
+    (Action::Last, &[KeyCode::Char('G')]),
+    (Action::NextGroup, &[KeyCode::Tab]),
+    (Action::PreviousGroup, &[KeyCode::BackTab]),
+    (
+        Action::Open,
+        &[KeyCode::Right, KeyCode::Char('l'), KeyCode::Enter],
+    ),
+    (Action::Back, &[KeyCode::Left, KeyCode::Char('h')]),
+    (Action::Leave, &[KeyCode::Esc]),
+    (Action::Quit, &[KeyCode::Char('q')]),
+    (Action::Copy, &[KeyCode::Char('y')]),
+    (Action::Refresh, &[KeyCode::Char('r')]),
 ];
 
-pub fn action(key: &KeyEvent) -> Option<Action> {
-    // Shift is already in the key itself: `G` and BackTab are keys of their own.
-    let pressed = (key.modifiers - KeyModifiers::SHIFT, key.code);
-    let mut keys = KEYS.iter();
-    keys.find_map(|(modifiers, code, action)| (pressed == (*modifiers, *code)).then_some(*action))
+/// Closes hiroen whatever the other keys do, so that there is always a way out.
+const CONTROL_C: Key = Key {
+    modifiers: KeyModifiers::CONTROL,
+    code: KeyCode::Char('c'),
+};
+
+/// A key and the modifiers held with it, in the form the terminal's parser gives them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Key {
+    modifiers: KeyModifiers,
+    code: KeyCode,
+}
+
+impl Key {
+    /// As the footer writes it.
+    fn label(self) -> String {
+        match self.code {
+            KeyCode::Up => "↑".into(),
+            KeyCode::Down => "↓".into(),
+            KeyCode::Left => "←".into(),
+            KeyCode::Right => "→".into(),
+            code => code.to_string(),
+        }
+    }
+}
+
+/// The keys of every action, one binding for each. Ctrl-C is in none of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keys(Vec<Binding>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Binding {
+    action: Action,
+    keys: Vec<Key>,
+}
+
+impl Default for Keys {
+    fn default() -> Self {
+        let plain = |code: &KeyCode| Key {
+            modifiers: KeyModifiers::NONE,
+            code: *code,
+        };
+        let bindings = STANDARD.iter().map(|(action, codes)| Binding {
+            action: *action,
+            keys: codes.iter().map(plain).collect(),
+        });
+        Self(bindings.collect())
+    }
+}
+
+impl Keys {
+    pub fn action(&self, key: &KeyEvent) -> Option<Action> {
+        let pressed = Key {
+            // Shift is already in the key itself: `G` and BackTab are keys of their own.
+            modifiers: key.modifiers - KeyModifiers::SHIFT,
+            code: key.code,
+        };
+        if pressed == CONTROL_C {
+            return Some(Action::Quit);
+        }
+        let mut bindings = self.0.iter();
+        let binding = bindings.find(|binding| binding.keys.contains(&pressed))?;
+        Some(binding.action)
+    }
+
+    /// What the footer explains, each with the first key of its action.
+    pub fn hints(&self) -> Hints {
+        let hint = |actions: &[Action], what: &str| {
+            let first = actions.iter().filter_map(|action| self.first(*action));
+            let keys: String = first.map(Key::label).collect();
+            format!("{keys} {what}")
+        };
+        let select = hint(&[Action::Up, Action::Down], "select");
+        let open = hint(&[Action::Open], "open");
+        let back = hint(&[Action::Back], "back");
+        let next = hint(&[Action::NextGroup], "next section");
+        let copy = hint(&[Action::Copy], "copy");
+        let leave = hint(&[Action::Leave], "close");
+        let quit = hint(&[Action::Quit], "close");
+        Hints {
+            first_page: [&*select, &open, &next, &copy, &leave].join(BETWEEN_HINTS),
+            nested: [&*select, &open, &back, &next, &copy, &quit].join(BETWEEN_HINTS),
+        }
+    }
+
+    fn first(&self, action: Action) -> Option<Key> {
+        let mut bindings = self.0.iter();
+        let binding = bindings.find(|binding| binding.action == action)?;
+        binding.keys.first().copied()
+    }
+}
+
+const BETWEEN_HINTS: &str = "   ";
+
+/// The keys the footer explains, as text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hints {
+    pub first_page: String,
+    /// On a page that was opened from another one.
+    pub nested: String,
 }
 
 pub fn mouse_action(mouse: &MouseEvent) -> Option<Action> {
@@ -48,20 +138,15 @@ pub fn mouse_action(mouse: &MouseEvent) -> Option<Action> {
     }
 }
 
-/// The keys the footer explains. `nested` is false on the first page.
-pub fn hints(nested: bool) -> &'static str {
-    if nested {
-        "↑↓ select   → open   ← back   Tab next section   y copy   q close"
-    } else {
-        "↑↓ select   → open   Tab next section   y copy   Esc close"
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 
     use super::*;
+
+    fn action(key: &KeyEvent) -> Option<Action> {
+        Keys::default().action(key)
+    }
 
     fn press(code: KeyCode, modifiers: KeyModifiers) -> Option<Action> {
         action(&KeyEvent::new(code, modifiers))

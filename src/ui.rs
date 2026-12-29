@@ -6,7 +6,6 @@ use ratatui::{buffer::Buffer, layout::Rect};
 
 use crate::{
     app::{Footer, View},
-    keys,
     rows::{Row, Span},
     text,
     theme::{Role, Theme, Tint},
@@ -107,9 +106,8 @@ impl Canvas<'_> {
         } else {
             vec![]
         };
-        let hints = Span::new(Role::Dim, keys::hints(view.nested));
         let message = match view.footer {
-            Footer::Hints => &hints,
+            Footer::Hints(keys) => &Span::new(Role::Dim, keys),
             Footer::Message(span) => span,
         };
         let area = within_margins(area);

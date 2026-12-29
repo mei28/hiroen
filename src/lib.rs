@@ -4,6 +4,7 @@
 //! a thread asks [`git::Repository`], and the [`model::Answer`] becomes rows on a page.
 
 pub mod app;
+pub mod config;
 pub mod git;
 pub mod highlight;
 pub mod keys;
