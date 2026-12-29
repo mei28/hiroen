@@ -32,6 +32,7 @@ pub fn commit(short: &str, age: i64, subject: &str) -> Commit {
         time: NOW - age,
         refs: vec![],
         subject: subject.into(),
+        body: String::new(),
     }
 }
 
@@ -309,12 +310,13 @@ impl World {
             ),
             Query::Commit(sha) => {
                 let mut commits = self.overview.recent.iter();
+                let found = commits.find(|commit| commit.sha == *sha).cloned();
+                let found = found.unwrap_or_else(|| commit(&sha.as_str()[..7], DAY, "a commit"));
                 Answer::Commit(CommitDetail {
-                    commit: commits
-                        .find(|commit| commit.sha == *sha)
-                        .cloned()
-                        .unwrap_or_else(|| commit(&sha.as_str()[..7], DAY, "a commit")),
-                    body: self.message.clone(),
+                    commit: Commit {
+                        body: self.message.clone(),
+                        ..found
+                    },
                     files: self.files.clone(),
                 })
             }

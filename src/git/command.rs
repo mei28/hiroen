@@ -158,8 +158,7 @@ const COMMIT_OPTIONS: [&str; 2] = ["--diff-merges=first-parent", "--root"];
 const LIST_FILES: [&str; 3] = ["--raw", "--numstat", "-z"];
 
 /// One [`crate::model::Commit`] without its refs. `-z` ends each with a NUL of its own.
-const COMMIT_FORMAT: &str = "--format=tformat:%H%x00%h%x00%P%x00%an%x00%ct%x00%s";
-const COMMIT_WITH_BODY_FORMAT: &str = "--format=tformat:%H%x00%h%x00%P%x00%an%x00%ct%x00%s%x00%b";
+const COMMIT_FORMAT: &str = "--format=tformat:%H%x00%h%x00%P%x00%an%x00%ct%x00%s%x00%b";
 
 const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00\
      %(committerdate:unix)%00%(contents:subject)%00";
@@ -262,7 +261,7 @@ impl Read<'_> {
                 "--",
             ]),
             Read::Commit(commit) => [
-                words(["show", COMMIT_WITH_BODY_FORMAT]),
+                words(["show", COMMIT_FORMAT]),
                 words(COMMIT_OPTIONS),
                 words(DIFF_OPTIONS),
                 words(LIST_FILES),

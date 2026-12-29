@@ -448,6 +448,7 @@ fn shows_the_newest_commits_with_their_refs() {
             time: FIRST_COMMIT + hours * HOUR,
             refs: refs.to_vec(),
             subject: subject.to_owned(),
+            body: String::new(),
         };
 
     let overview = overview(&fixture.open());
@@ -463,13 +464,16 @@ fn shows_the_newest_commits_with_their_refs() {
                 &[RefLabel::Local("main".to_owned())],
                 "合流 \x01 : * |"
             ),
-            commit(
-                &main,
-                2,
-                &[&first],
-                &[RefLabel::Remote("origin/main".to_owned())],
-                "two line subject"
-            ),
+            Commit {
+                body: "body".to_owned(),
+                ..commit(
+                    &main,
+                    2,
+                    &[&first],
+                    &[RefLabel::Remote("origin/main".to_owned())],
+                    "two line subject"
+                )
+            },
             commit(
                 &side,
                 1,
@@ -898,8 +902,10 @@ fn compares_a_root_commit_with_nothing_and_a_merge_with_its_first_parent() {
     assert_eq!(
         commit_detail(&repository, &root),
         CommitDetail {
-            commit: commit(&root),
-            body: "本文の一行目\n\n  二つ目の段落".to_owned(),
+            commit: Commit {
+                body: "本文の一行目\n\n  二つ目の段落".to_owned(),
+                ..commit(&root)
+            },
             files: vec![change(ChangeKind::Added, "文書/一.md", lines(3, 0))],
         }
     );
@@ -908,7 +914,6 @@ fn compares_a_root_commit_with_nothing_and_a_merge_with_its_first_parent() {
             commit_detail(&repository, sha),
             CommitDetail {
                 commit: commit(sha),
-                body: String::new(),
                 files: vec![added.clone(), moved.clone()],
             }
         );
@@ -958,9 +963,9 @@ fn shows_messages_in_any_encoding() {
     let undeclared = commit_detail(&repository, &Sha::new(broken.trim_end()));
 
     assert_eq!(declared.commit.subject, "café");
-    assert_eq!(declared.body, "naïve");
+    assert_eq!(declared.commit.body, "naïve");
     assert_eq!(undeclared.commit.subject, "caf\u{fffd}");
-    assert_eq!(undeclared.body, "na\u{fffd}ve");
+    assert_eq!(undeclared.commit.body, "na\u{fffd}ve");
 }
 
 #[test]

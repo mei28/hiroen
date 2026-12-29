@@ -36,11 +36,10 @@ pub(super) fn commit(top_level: &Path, sha: &Sha) -> Result<CommitDetail, GitErr
         let detail = ask(top_level, Read::Commit(sha), parse::commit_with_files);
         (joined(refs), detail)
     });
-    let (mut commit, body, files) = detail?;
+    let (mut commit, files) = detail?;
     refs?.label(std::slice::from_mut(&mut commit));
     Ok(CommitDetail {
         commit,
-        body,
         files: changed_files(files),
     })
 }

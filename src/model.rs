@@ -102,13 +102,13 @@ pub struct Commit {
     pub time: Timestamp,
     pub refs: Vec<RefLabel>,
     pub subject: String,
+    /// The message without its subject. Empty when there is none.
+    pub body: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitDetail {
     pub commit: Commit,
-    /// The message without its subject. Empty when there is none.
-    pub body: String,
     /// Against the first parent, or against nothing for a root commit.
     pub files: Vec<ChangedFile>,
 }

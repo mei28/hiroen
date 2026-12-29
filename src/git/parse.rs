@@ -379,19 +379,17 @@ fn commit(fields: &mut Fields) -> Result<Commit, Malformed> {
         time: number::<Timestamp>(fields.next()?)?,
         refs: Vec::new(),
         subject: fields.text()?,
+        body: fields.text()?.trim_end().to_owned(),
     })
 }
 
-/// One commit, its message without the subject, and its files.
-pub(super) fn commit_with_files(
-    output: &[u8],
-) -> Result<(Commit, String, Vec<DiffEntry>), Malformed> {
+/// One commit and its files.
+pub(super) fn commit_with_files(output: &[u8]) -> Result<(Commit, Vec<DiffEntry>), Malformed> {
     let mut fields = Fields::new(output);
     let commit = commit(&mut fields)?;
-    let body = fields.text()?.trim_end().to_owned();
     // An empty line comes between the message and the files.
     let files = fields.rest.strip_prefix(b"\n").unwrap_or(fields.rest);
-    Ok((commit, body, diff_entries(files)?))
+    Ok((commit, diff_entries(files)?))
 }
 
 /// The first best common ancestor in what `git rev-parse one...other` prints: both commits,

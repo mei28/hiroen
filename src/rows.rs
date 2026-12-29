@@ -371,17 +371,13 @@ fn ref_labels(commit: &Commit) -> Vec<Span> {
 }
 
 pub fn commit(detail: &CommitDetail, now: Timestamp) -> Page {
-    let CommitDetail {
-        commit,
-        body,
-        files,
-    } = detail;
+    let CommitDetail { commit, files } = detail;
     let mut title = vec![Span::new(Role::Plain, "  ")];
     title.extend(ref_labels(commit));
     title.push(Span::new(Role::Strong, &commit.subject));
     let mut rows = vec![Row::text(title), Row::blank()];
-    if !body.is_empty() {
-        rows.extend(body.lines().map(|line| message(Role::Plain, line)));
+    if !commit.body.is_empty() {
+        rows.extend(commit.body.lines().map(|line| message(Role::Plain, line)));
         rows.push(Row::blank());
     }
     let mut heading = Row::heading("FILES", Some(files.len()));
