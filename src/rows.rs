@@ -214,32 +214,34 @@ pub fn overview(overview: &Overview, home: Option<&Path>, now: Timestamp) -> Pag
     }
 
     rows.push(Row::blank());
-    rows.push(Row::heading("BRANCHES", Some(overview.branches.len())));
-    let base = overview
-        .branches
-        .iter()
-        .find(|branch| branch.standing == Standing::Base);
-    let base = base.map(|branch| branch.name.as_str());
-    rows.extend(
-        overview
-            .branches
-            .iter()
-            .map(|branch| branch_row(branch, base, now)),
-    );
+    rows.extend(branch_rows(&overview.branches, now));
 
     rows.push(Row::blank());
-    rows.push(Row::heading("WORKTREES", Some(overview.worktrees.len())));
-    rows.extend(
-        overview
-            .worktrees
-            .iter()
-            .map(|worktree| worktree_row(worktree, home, now)),
-    );
+    rows.extend(worktree_rows(&overview.worktrees, home, now));
 
     Page {
         header: overview_header(overview),
         rows,
     }
+}
+
+/// All branches, below their heading.
+fn branch_rows(branches: &[Branch], now: Timestamp) -> Vec<Row> {
+    let mut rows = vec![Row::heading("BRANCHES", Some(branches.len()))];
+    let base = branches
+        .iter()
+        .find(|branch| branch.standing == Standing::Base);
+    let base = base.map(|branch| branch.name.as_str());
+    rows.extend(branches.iter().map(|branch| branch_row(branch, base, now)));
+    rows
+}
+
+/// All worktrees, below their heading.
+fn worktree_rows(worktrees: &[Worktree], home: Option<&Path>, now: Timestamp) -> Vec<Row> {
+    let mut rows = vec![Row::heading("WORKTREES", Some(worktrees.len()))];
+    let worktrees = worktrees.iter();
+    rows.extend(worktrees.map(|worktree| worktree_row(worktree, home, now)));
+    rows
 }
 
 /// The files of `work_tree` that differ from its last commit, below their heading.
@@ -319,7 +321,16 @@ fn header(title: impl AsRef<str>, note: Vec<Span>) -> Vec<Span> {
     spans
 }
 
+/// Opens the page of the commit.
 fn commit_row(commit: &Commit, now: Timestamp) -> Row {
+    let page = Open::Page {
+        query: Query::Commit(commit.sha.clone()),
+        header: commit_header(commit, now),
+    };
+    commit_row_to(commit, page, now)
+}
+
+fn commit_row_to(commit: &Commit, open: Open, now: Timestamp) -> Row {
     let mut left = vec![if commit.parents.len() > 1 {
         Span::new(Role::MergeCommit, "  ◆ ")
     } else {
@@ -336,10 +347,7 @@ fn commit_row(commit: &Commit, now: Timestamp) -> Row {
         )],
         kind: Kind::Item(Item {
             id: RowId::Commit(commit.sha.clone()),
-            open: Some(Open::Page {
-                query: Query::Commit(commit.sha.clone()),
-                header: commit_header(commit, now),
-            }),
+            open: Some(open),
             copy: Some(commit.sha.as_str().to_owned()),
         }),
         ..Row::text(left)
@@ -620,6 +628,16 @@ fn short_path(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
+/// The folders of a path, with their last slash, and the name in them.
+fn split_path(path: &str) -> (&str, &str) {
+    // A nested repository ends in a slash, and its name is what stands before it.
+    let name_start = path
+        .trim_end_matches('/')
+        .rfind('/')
+        .map_or(0, |slash| slash + 1);
+    path.split_at(name_start)
+}
+
 fn file_row(file: &ChangedFile, range: DiffRange) -> Row {
     let (role, letter) = match file.kind {
         ChangeKind::Added => (Role::Added, 'A'),
@@ -631,12 +649,7 @@ fn file_row(file: &ChangedFile, range: DiffRange) -> Row {
         ChangeKind::Renamed => (Role::Renamed, 'R'),
     };
     let path = file.path.display();
-    // A nested repository ends in a slash, and its name is what stands before it.
-    let name_start = path
-        .trim_end_matches('/')
-        .rfind('/')
-        .map_or(0, |slash| slash + 1);
-    let (directory, name) = path.split_at(name_start);
+    let (directory, name) = split_path(&path);
     let left = vec![
         Span::new(role, format!("  {letter}")),
         Span::new(Role::Staged, if file.staged { "● " } else { "  " }),
