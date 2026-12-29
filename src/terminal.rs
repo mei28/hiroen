@@ -110,10 +110,9 @@ impl Screen {
             self.backend.write_all(FRAME_START.as_bytes())?;
             self.backend.draw(changes.into_iter())?;
             // Drawing has moved the cursor, which is hidden but not without a meaning.
-            if let Some(Position { x, y }) = ui::cursor(next.area, view) {
-                self.write(&format!("\x1b[{};{}H", y + 1, x + 1))?;
-            }
-            self.write(FRAME_END)?;
+            let place = |Position { x, y }| format!("\x1b[{};{}H", y + 1, x + 1);
+            let cursor = ui::cursor(next.area, view).map(place).unwrap_or_default();
+            self.write(&format!("{cursor}{FRAME_END}"))?;
         }
         self.shown = next;
         Ok(())

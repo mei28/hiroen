@@ -489,26 +489,24 @@ fn the_terminal_marks_a_paste_only_while_a_search_is_shown() {
 fn the_hidden_cursor_stands_where_the_text_of_a_search_ends() {
     let mut terminal = Terminal::start(false);
     terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
-    let mut column = 3;
-    for (typed, text, width) in [
-        ("/", "  /▏", 0),
-        ("rex ", "  /rex ▏", 4),
-        ("広縁", "  /rex 広縁▏", 4),
-        ("\x7f", "  /rex 広▏", -2),
+    // The last text is longer than the line, whose last column within the margin is 97.
+    let long = "x".repeat(200);
+    for (typed, text, column) in [
+        ("/", "  /▏", 3),
+        ("rex ", "  /rex ▏", 7),
+        ("広縁", "  /rex 広縁▏", 11),
+        ("\x7f", "  /rex 広▏", 9),
+        (&long, "  /…x", 97),
     ] {
         terminal.send(typed.as_bytes());
-        terminal.wait_until(text, |t| t.text().contains(text));
-        column += width;
-        let screen = terminal.screen();
-        let place = screen.screen().cursor_position();
-        assert_eq!(place, (2, u16::try_from(column).unwrap()), "{text}");
-        assert!(screen.screen().hide_cursor());
+        // The place comes last in a frame, so a read can end between the text and it.
+        terminal.wait_until(&format!("the cursor behind {text}"), |t| {
+            let screen = t.screen();
+            let screen = screen.screen();
+            screen.contents().contains(text) && screen.cursor_position() == (2, column)
+        });
+        assert!(terminal.screen().screen().hide_cursor());
     }
-    // A longer text than the line has room for.
-    terminal.send("x".repeat(200).as_bytes());
-    terminal.wait_until("the end of the text", |t| t.text().contains("  /…x"));
-    let place = terminal.screen().screen().cursor_position();
-    assert_eq!(place, (2, 97), "the last column within the margin");
     terminal.send(b"\x03");
     terminal.end().unwrap();
 }
