@@ -336,9 +336,9 @@ the work tree would be wrong without them.
 hiroen reads when it opens and then every 5 seconds, or at the interval of the
 [configuration](#commits-and-refresh). Where reading costs more, it reads less often: it waits at least
 100 times the CPU time of the last refresh, to stay near 1% of one core. A page that is open is read as
-well, and so is what an open search looks through, so the wait is longer there. In a repository of 1339
-commits on a MacBook Air (M2) it was about 10 seconds on the first screen and 19 to 35 on the page of a
-worktree. `r` reads at once. hiroen does not watch the file system.
+well, so the wait is longer there. In a repository of 1339 commits on a MacBook Air (M2) it was about 10
+seconds on the first screen and 19 to 35 on the page of a worktree. `r` reads at once. hiroen does not
+watch the file system.
 
 ## Colors
 

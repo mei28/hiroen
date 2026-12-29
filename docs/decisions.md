@@ -272,8 +272,8 @@ the worktree, and git fails instead. This has two costs:
 - During a search hiroen asks the terminal to mark pasted text (bracketed paste). A line break in it would
   otherwise be `Enter` and open a row. hiroen turns this off again when the search ends, so a paste elsewhere is
   what it was before.
-- The hidden cursor stands at the end of the text, because terminals show the letters of an input method there
-  before they are chosen.
+- The hidden cursor stands at the end of the text, for terminals that show there what an input method is still
+  composing. The place of the cursor is tested. It was not tried with an input method.
 - The list of keys has 21 rows with `search`, one more than a terminal of 24 lines shows, so it scrolls there.
 
 ## The history of a file
