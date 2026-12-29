@@ -2442,6 +2442,24 @@ fn a_file_without_a_commit_says_so() {
     assert_eq!(session.lines()[3], "    Nothing matches");
 }
 
+#[test]
+fn a_search_on_the_page_of_a_file_narrows_its_commits() {
+    let mut session = open_a_file(World::new(), 10);
+    session.hold = true;
+    search(&mut session, "float");
+    let lines = session.lines();
+    assert_eq!(lines[2..4], ["  /float▏", "  COMMITS 2"]);
+    assert!(lines[4].starts_with("▎   ● feat(rex): float over the window"));
+    assert!(lines[5].starts_with("    ● refactor(rex): move the float toggle"));
+    assert_eq!(lines[6], "");
+    session.press(Down);
+    let selected = session.selected();
+    session.press(Leave);
+    assert_eq!(session.lines()[2], "  COMMITS 3");
+    assert_eq!(session.selected(), selected);
+    assert!(session.held.is_empty(), "asked {:?}", session.held);
+}
+
 /// The last commit knows a renamed file only by its old name.
 #[test]
 fn a_file_is_asked_for_by_its_name_in_the_last_commit() {
