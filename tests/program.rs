@@ -303,6 +303,8 @@ const KEYS_THAT_STAY: [&str; 13] = [
 /// Returns when hiroen has handled every key. Each message replaces the other one, so neither can
 /// be left over from an earlier page.
 fn press_all(terminal: &mut Terminal) {
+    // A page that is loading shows its header already, but has no row to move to or to copy.
+    terminal.wait_until("a selected row", |page| page.contains('▎'));
     for key in KEYS_THAT_STAY {
         terminal.press(key);
     }
