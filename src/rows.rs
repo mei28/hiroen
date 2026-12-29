@@ -3,6 +3,7 @@
 use std::{
     fmt::Display,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use crate::{
@@ -58,8 +59,14 @@ pub enum Kind {
     /// The first line of a hunk. Tab treats it like a heading.
     Hunk,
     Text,
-    /// The only kind that can be selected.
-    Item(Item),
+    /// The only kind that can be selected. Copies of a row share it.
+    Item(Rc<Item>),
+}
+
+impl Kind {
+    fn of(item: Item) -> Self {
+        Self::Item(Rc::new(item))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,7 +291,7 @@ fn overview_header(overview: &Overview) -> Vec<Span> {
 fn all_commits_row(overview: &Overview) -> Row {
     let total = count(overview.commit_total, "commit");
     Row {
-        kind: Kind::Item(Item {
+        kind: Kind::of(Item {
             id: RowId::AllCommits,
             open: Some(Open::Page {
                 query: Query::History,
@@ -345,7 +352,7 @@ fn commit_row_to(commit: &Commit, open: Open, now: Timestamp) -> Row {
             Role::Dim,
             format!("{}  {padding}{age}", commit.short),
         )],
-        kind: Kind::Item(Item {
+        kind: Kind::of(Item {
             id: RowId::Commit(commit.sha.clone()),
             open: Some(open),
             copy: Some(commit.sha.as_str().to_owned()),
@@ -422,7 +429,7 @@ fn branch_row(branch: &Branch, base: Option<&str>, now: Timestamp) -> Row {
     right.push(Span::new(Role::Dim, text::long_age(branch.time, now)));
     Row {
         right,
-        kind: Kind::Item(Item {
+        kind: Kind::of(Item {
             id: RowId::Branch(name.clone()),
             open: Some(Open::Page {
                 query: Query::Branch(name.clone()),
@@ -544,7 +551,7 @@ fn worktree_row(worktree: &Worktree, home: Option<&Path>, now: Timestamp) -> Row
     };
     Row {
         right,
-        kind: Kind::Item(Item {
+        kind: Kind::of(Item {
             id: RowId::Worktree(worktree.path.clone()),
             open: Some(open),
             copy: Some(worktree.path.to_string_lossy().into_owned()),
@@ -671,7 +678,7 @@ fn file_row(file: &ChangedFile, range: DiffRange) -> Row {
     };
     Row {
         right: churn(&file.churn),
-        kind: Kind::Item(Item {
+        kind: Kind::of(Item {
             id: RowId::File {
                 path: file.path.clone(),
                 list,
@@ -793,7 +800,7 @@ fn line_row(
             LineKind::Removed => Some(Tint::Removed),
             LineKind::Context => None,
         },
-        kind: Kind::Item(Item {
+        kind: Kind::of(Item {
             id: RowId::Line {
                 old: line.old,
                 added,
