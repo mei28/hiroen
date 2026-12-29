@@ -206,10 +206,14 @@ fn set_a_new_time(path: &Path) {
 }
 
 /// The real git, past the shim, as the person who works in `directory`.
+///
+/// Without the option a commit leaves a process behind, whose lock in `.git/objects` can come and
+/// go while a test reads the repository. The option is not for hiroen, which gets its own git.
 fn git_in(directory: &Path, arguments: &[&str]) {
     let output = Command::new(which_git())
         .current_dir(directory)
         .envs(isolation())
+        .args(["-c", "maintenance.auto=false"])
         .args(arguments)
         .output()
         .expect("git starts");
