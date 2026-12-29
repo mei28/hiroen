@@ -170,8 +170,8 @@ history.
 
 `interval` is the time between two refreshes in whole seconds, from 1 to 3600. hiroen waits at least this
 long, and longer where that keeps it near 1% of one core, whatever the file says. [Refresh](#refresh) has
-the rule. On a MacBook Air (M2) that takes about 9 seconds even in a repository with a single commit, so a
-smaller number changes little there, and a larger one is kept.
+the rule. On a MacBook Air (M2) it made hiroen wait 4 to 9 seconds even in a repository with a single
+commit, so a number below the standard changes little there. A larger one is kept.
 
 ### All settings
 

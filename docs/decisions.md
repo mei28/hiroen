@@ -218,9 +218,10 @@ the worktree, and git fails instead. This has two costs:
 - `commits` ends at 100, because the row below the commits opens all of them. It starts at 1, because a
   detached HEAD gets its name from the first commit in the list.
 - `interval` can make hiroen read less often and never raises its share of a core above about 1%. Below the
-  standard it does little: one refresh of a repository with a single commit took about 90 ms of CPU time on
-  2026-12-29, so hiroen waited about 9 seconds with an interval of 1 as with the standard one. Left alone for
-  90 seconds on dotfiles, it used 0.96% of a core with 1 second and 1.00% with the standard.
+  standard it does little. On 2026-12-29, in a repository with a single commit, 4.4 to 9.0 seconds passed
+  between two refreshes with an interval of 1 second and 5.0 to 9.3 with the standard one (7 waits each).
+  Left alone for 90 seconds on dotfiles, hiroen used 0.96% of a core with 1 second and 1.00% with the
+  standard.
 - `interval` ends at an hour. The limit catches a number that was meant as milliseconds, such as 5000.
 
 ## Where hiroen differs from the HTML mock
