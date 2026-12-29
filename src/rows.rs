@@ -297,19 +297,25 @@ fn every_file(changes: &[ChangedFile], tracked: &[RepoPath]) -> Vec<Row> {
 fn any_file_row(path: &RepoPath, committed_as: &RepoPath) -> Row {
     let shown = path.display();
     let (folders, name) = split_path(&shown);
+    // git names a folder only when it is a repository of its own.
+    let open = if shown.ends_with('/') {
+        Open::Say("No history here: this is a separate repository".into())
+    } else {
+        Open::Page {
+            query: Query::File {
+                path: path.clone(),
+                committed_as: committed_as.clone(),
+            },
+            header: header(&shown, vec![]),
+        }
+    };
     Row {
         kind: Kind::of(Item {
             id: RowId::File {
                 path: path.clone(),
                 list: FileList::Everything,
             },
-            open: Some(Open::Page {
-                query: Query::File {
-                    path: path.clone(),
-                    committed_as: committed_as.clone(),
-                },
-                header: header(&shown, vec![]),
-            }),
+            open: Some(open),
             copy: Some(shown.clone()),
             known: Some(Known::by_path(folders, name)),
         }),
@@ -411,6 +417,9 @@ pub fn history(commits: &[Commit], now: Timestamp) -> Vec<Row> {
 /// The commits of one file. Each opens what it did to the file, under the name the file had then.
 pub fn file(commits: &[FileCommit], now: Timestamp) -> Vec<Row> {
     let mut rows = vec![Row::heading("COMMITS", Some(commits.len()))];
+    if commits.is_empty() {
+        rows.push(message(Role::Dim, "This file has no commit yet"));
+    }
     rows.extend(commits.iter().map(|found| {
         let diff = Open::Page {
             query: Query::Diff(DiffTarget {

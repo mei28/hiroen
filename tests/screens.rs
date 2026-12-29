@@ -15,8 +15,8 @@ use hiroen::{
     git::GitError,
     keys::{Key, Keys},
     model::{
-        Answer, ChangeKind, Churn, DiffRange, DiffTarget, Head, LineKind, Lineage, Overview, Patch,
-        Query, RepoPath, Standing, Syntax, SyntaxSpans, Worktree, WorktreeState,
+        Answer, ChangeKind, Churn, DiffRange, DiffTarget, FileCommit, Head, LineKind, Lineage,
+        Overview, Patch, Query, RepoPath, Standing, Syntax, SyntaxSpans, Worktree, WorktreeState,
     },
     theme::Tint,
 };
@@ -2359,4 +2359,267 @@ fn the_list_of_keys_over_a_search_takes_the_keys_and_leads_back_to_it() {
     assert_eq!(session.press(Leave), []);
     assert!(session.app.is_typing());
     assert_screen(session.lines(), before);
+}
+
+/// The first page of a file, opened from a search.
+fn open_a_file(world: World, height: u16) -> Session {
+    let mut session = Session::open(world, 100, height);
+    search(&mut session, "float.lua");
+    session.press(Open);
+    session
+}
+
+/// The screen of the contract, without the functions that come later.
+#[test]
+fn a_file_shows_its_commits() {
+    let mut session = open_a_file(World::new(), 10);
+    assert_screen(
+        session.lines(),
+        screen(
+            100,
+            "
+  dotfiles › .config/rex/float.lua
+───
+  COMMITS 3
+▎   ● feat(rex): float over the window ‖ 5183bda    2h
+    ● refactor(rex): move the float toggle ‖ 7f9ccd2    3h
+    ● feat(rex): open DiffDeck ‖ 84b38cc   20h
+
+
+───
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
+        ),
+    );
+    let copied = session.press(Copy);
+    assert_eq!(copied, [Effect::Copy(sha("5183bda").as_str().into())]);
+}
+
+/// The second commit gave the file its present name, and the third one knows only the old one.
+#[test]
+fn a_commit_of_a_file_opens_the_diff_of_that_file_under_the_name_it_had() {
+    let [now, before] = [".config/rex/float.lua", ".config/rex/diffdeck.lua"];
+    for (downs, commit, path, old_path) in [
+        (0, "5183bda", now, None),
+        (1, "7f9ccd2", now, Some(before)),
+        (2, "84b38cc", before, None),
+    ] {
+        let mut session = open_a_file(World::new(), 30);
+        session.press_all(vec![Down; downs]);
+        let selected = session.selected();
+        session.hold = true;
+        session.press(Open);
+        let target = DiffTarget {
+            path: RepoPath::new(path),
+            old_path: old_path.map(RepoPath::new),
+            range: DiffRange::Commit(sha(commit)),
+        };
+        assert_eq!(session.held[0].1, Query::Diff(target));
+        session.elapsed = Duration::from_millis(60);
+        assert_eq!(session.lines()[0], format!("  dotfiles › {path}"));
+        session.answer_held();
+        let lines = session.lines();
+        assert_eq!(lines[0], format!("  dotfiles › {path}   +3 −1"));
+        assert!(lines[2].starts_with("    @@ 9"), "{lines:#?}");
+        session.press(Back);
+        assert_eq!(session.selected(), selected);
+    }
+}
+
+#[test]
+fn a_file_without_a_commit_says_so() {
+    let mut world = World::new();
+    world.file_history = vec![];
+    let mut session = open_a_file(world, 30);
+    let lines = session.lines();
+    assert_eq!(
+        lines[2..5],
+        ["  COMMITS 0", "    This file has no commit yet", ""]
+    );
+    search(&mut session, "commit");
+    assert_eq!(session.lines()[3], "    Nothing matches");
+}
+
+/// The last commit knows a renamed file only by its old name.
+#[test]
+fn a_file_is_asked_for_by_its_name_in_the_last_commit() {
+    let mut world = World::new();
+    world.overview.changes[3].kind = ChangeKind::Renamed;
+    world.overview.changes[3].old_path = Some(RepoPath::new("old.lua"));
+    let mut session = Session::open(world, 100, 30);
+    for (text, committed_as) in [("float.lua", "old.lua"), ("init.lua", "nvim/init.lua")] {
+        search(&mut session, text);
+        let path = RepoPath::new(session.selected());
+        session.hold = true;
+        session.press(Open);
+        let query = Query::File {
+            path,
+            committed_as: RepoPath::new(committed_as),
+        };
+        assert_eq!(session.held[0].1, query);
+        session.hold = false;
+        session.answer_held();
+        session.press_all([Back, Leave]);
+    }
+}
+
+#[test]
+fn a_refresh_brings_a_new_commit_of_a_file_and_keeps_the_row() {
+    let mut session = open_a_file(World::new(), 30);
+    session.press(Down);
+    let selected = session.selected();
+    let new = FileCommit {
+        commit: commit("abcdef0", MINUTE, "fix(rex): the newest"),
+        ..session.world.file_history[0].clone()
+    };
+    session.world.file_history.insert(0, new);
+    session.refresh();
+    let lines = session.lines();
+    assert_eq!(lines[2], "  COMMITS 4");
+    assert!(lines[3].contains("the newest"));
+    assert_eq!(session.selected(), selected);
+}
+
+/// It is a folder with a history of its own, which this repository does not know.
+#[test]
+fn a_repository_inside_this_one_has_no_history_here() {
+    let mut world = World::new();
+    world.overview.changes[5].path = RepoPath::new("vendor/other/");
+    world.overview.changes[5].churn = Churn::NestedRepository;
+    let mut session = Session::open(world, 100, 30);
+    search(&mut session, "other/");
+    assert_eq!(session.selected(), "vendor/other/");
+    session.press(Open);
+    let lines = session.lines();
+    assert_eq!(lines[2], "  /other/▏");
+    assert_eq!(
+        lines[29],
+        "  No history here: this is a separate repository"
+    );
+}
+
+/// Neither starts git, and the way back is that of any other page.
+#[test]
+fn a_search_on_another_page_narrows_that_page() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([NextGroup, NextGroup, Up, Open]);
+    session.press_all([Down; 3]);
+    session.hold = true;
+    search(&mut session, "number 5");
+    let lines = session.lines();
+    assert_eq!(lines[2], "  /number 5▏");
+    assert!(lines[3].starts_with("▎   ● commit number 5 "));
+    assert!(lines[4].starts_with("    ● commit number 15 "));
+    assert!(lines[17].starts_with("    ● commit number 59 "));
+    assert_eq!(lines[18], "");
+    session.press_all([Down; 2]);
+    session.press(Leave);
+    let lines = session.lines();
+    assert!(session.selected().starts_with("● commit number 25 "));
+    assert!(lines[33].starts_with("  ↑↓ select"), "{lines:#?}");
+
+    search(&mut session, "zzz");
+    session.press(Back);
+    assert!(session.selected().starts_with("all 1335 commits"));
+    assert!(session.held.is_empty(), "asked {:?}", session.held);
+}
+
+/// Headings count what is left of them, and what is no row to open goes.
+#[test]
+fn a_search_works_on_every_page_that_has_rows() {
+    for (way, text, expected) in [
+        // A commit: its message goes, and with it the lines that all files have together.
+        (
+            &[NextGroup, Open][..],
+            "docs",
+            &["  FILES 1", "▎   A  docs/rex.md"][..],
+        ),
+        // A branch that has diverged.
+        (
+            &[NextGroup, NextGroup, Down, Down, Down, Open],
+            "ebi",
+            &[
+                "  COMMITS ONLY HERE 1",
+                "▎   ● add ebi.nvim",
+                "  CHANGED SINCE MAIN 1",
+                "    A  nvim/lua/plugins/ebi.lua",
+            ],
+        ),
+        // A worktree. Neither the row nor the heading shows the body.
+        (
+            &[Last, Open],
+            "steep",
+            &[
+                "  COMMITS ONLY HERE 1",
+                "▎   ● feat(tea): set out two cups",
+                "",
+            ],
+        ),
+        (
+            &[Last, Open],
+            "tea.rs",
+            &[
+                "  CHANGES 1",
+                "▎   M  src/tea.rs",
+                "  CHANGED SINCE MAIN 1",
+                "    A  src/tea.rs",
+            ],
+        ),
+    ] {
+        let mut world = World::new();
+        world.lineage.commits[1].body = "Let it steep.".into();
+        let mut session = Session::open(world, 100, 34);
+        session.press_all(way.iter().copied());
+        let page = session.lines();
+        search(&mut session, text);
+        let lines = session.lines();
+        assert_eq!(lines[0], page[0], "{text}");
+        for (line, expected) in lines[3..].iter().zip(expected) {
+            assert!(line.starts_with(expected), "{text}: {lines:#?}");
+        }
+        // All rows are back, and the bar may be beside another one.
+        session.press(Leave);
+        let without_bar = |lines: &[String]| lines[2..32].join("\n").replace('▎', " ");
+        assert_eq!(without_bar(&session.lines()), without_bar(&page), "{text}");
+    }
+}
+
+/// The same path in two lists is two rows, and each stays what it is.
+#[test]
+fn escape_on_a_worktree_stays_in_the_list_of_the_row() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Last, Open]);
+    search(&mut session, "tea.rs");
+    session.press(Down);
+    let selected = session.selected();
+    assert!(selected.starts_with("A  src/tea.rs"));
+    session.press(Leave);
+    assert_eq!(session.selected(), selected);
+}
+
+#[test]
+fn a_refresh_keeps_the_search_of_the_page_it_reads() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Last, Open]);
+    search(&mut session, "tea");
+    session.press(Down);
+    let selected = session.selected();
+    let new = commit("abcdef0", MINUTE, "feat(tea): the newest");
+    session.world.lineage.commits.insert(0, new);
+    session.refresh();
+    let lines = session.lines();
+    assert_eq!(lines[2], "  /tea▏");
+    assert_eq!(lines[5], "  COMMITS ONLY HERE 3");
+    assert_eq!(session.selected(), selected);
+}
+
+#[test]
+fn a_diff_and_the_list_of_keys_have_no_search() {
+    for way in [&[Open][..], &[NextGroup, Open, Open], &[Help]] {
+        let mut session = Session::open(World::new(), 100, 34);
+        session.press_all(way.iter().copied());
+        let before = session.lines();
+        search(&mut session, "x");
+        assert_screen(session.lines(), before);
+        assert!(!session.app.is_typing());
+    }
 }
