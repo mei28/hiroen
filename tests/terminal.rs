@@ -360,6 +360,40 @@ fn a_new_window_size_is_used_at_once() {
     terminal.end().unwrap();
 }
 
+/// `j`, `q`, `g`, `?`, `/` and the space are keys everywhere else.
+#[test]
+fn letters_are_text_while_a_person_types_and_other_keys_do_their_work() {
+    let mut terminal = Terminal::start(false);
+    terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
+    terminal.send(b"/");
+    terminal.wait_until("the line for the text", |t| t.text().contains("  /▏"));
+    terminal.send(b"jqg?/ y");
+    terminal.wait_until("the text", |t| t.text().contains("  /jqg?/ y▏"));
+    terminal.wait_until("no match", |t| t.text().contains("Nothing matches"));
+    terminal.send(&b"\x7f".repeat(9));
+    terminal.wait_until("the empty line", |t| t.text().contains("  /▏"));
+    terminal.send(b"rex");
+    terminal.wait_until("the matches", |t| t.text().contains("FILES 6"));
+    terminal.send(b"\x1b[B");
+    terminal.wait_until("the second file", |t| {
+        t.selected().contains("rex-explorer.nix")
+    });
+    terminal.send(b"\t");
+    terminal.wait_until("the first commit", |t| t.selected().contains("c710ad5"));
+    terminal.send(b"\r");
+    terminal.wait_until("its page", |t| t.text().contains("› COMMIT  c710ad5"));
+    terminal.send(b"\x1b[D");
+    terminal.wait_until("the search again", |t| {
+        t.text().contains("  /rex▏") && t.selected().contains("c710ad5")
+    });
+    terminal.send(b"\x1b");
+    terminal.wait_until("the overview again", |t| {
+        t.text().contains("CHANGES 6") && t.selected().contains("c710ad5")
+    });
+    terminal.send(b"/\x03");
+    terminal.end().unwrap();
+}
+
 #[test]
 fn right_opens_a_diff_and_left_returns() {
     let mut terminal = Terminal::start(false);

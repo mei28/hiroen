@@ -50,11 +50,29 @@ pub fn draw(buffer: &mut Buffer, view: &View, theme: &Theme) {
     for rule in areas.rules {
         canvas.rule(rule);
     }
+    let mut body = areas.body;
+    if let Some(text) = view.search {
+        let [line, rest] = first_line(body);
+        canvas.search(line, text);
+        body = rest;
+    }
     let rows = view.rows.iter().enumerate().skip(view.top);
-    for (line, (index, row)) in areas.body.rows().zip(rows) {
+    for (line, (index, row)) in body.rows().zip(rows) {
         canvas.row(line, row, view.selected == Some(index));
     }
-    canvas.footer(areas.footer, view, areas.body.height);
+    canvas.footer(areas.footer, view, body.height);
+}
+
+/// The first line of `area` and what is below it. Without a line both are empty.
+fn first_line(area: Rect) -> [Rect; 2] {
+    let height = area.height.min(1);
+    let line = Rect { height, ..area };
+    let rest = Rect {
+        y: area.y + height,
+        height: area.height - height,
+        ..area
+    };
+    [line, rest]
 }
 
 struct Canvas<'a> {
@@ -79,6 +97,16 @@ impl Canvas<'_> {
     fn rule(&mut self, area: Rect) {
         let line = Span::new(Role::Frame, "─".repeat(usize::from(area.width)));
         self.put(area, &[line], None);
+    }
+
+    /// What is typed, and a mark where the next character goes.
+    fn search(&mut self, area: Rect, text: &str) {
+        let spans = [
+            Span::new(Role::Dim, "/"),
+            Span::new(Role::Plain, text),
+            Span::new(Role::Bar, "▏"),
+        ];
+        self.put(within_margins(area), &spans, None);
     }
 
     fn row(&mut self, area: Rect, row: &Row, selected: bool) {

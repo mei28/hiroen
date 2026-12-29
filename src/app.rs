@@ -13,8 +13,12 @@ use ratatui::layout::Rect;
 use crate::{
     git::GitError,
     keys::{Hints, Keys},
-    model::{Answer, DiffRange, Patch, PatchLine, Query, RepoPath, SyntaxSpans, Timestamp},
+    model::{
+        Answer, Contents, DiffRange, Overview, Patch, PatchLine, Query, RepoPath, SyntaxSpans,
+        Timestamp,
+    },
     rows::{self, Item, Kind, Open, Row, RowId, Span},
+    search::{self, Words},
     text,
     theme::Role,
 };
@@ -44,6 +48,8 @@ pub enum Action {
     Quit,
     Copy,
     Refresh,
+    /// Opens the line for what to find on the page.
+    Search,
     /// Opens the list of keys over the page, or closes it.
     Help,
     /// A click on a row of the screen.
@@ -76,6 +82,8 @@ pub struct View<'a> {
     /// Opened from another page.
     pub nested: bool,
     pub header: &'a [Span],
+    /// What is typed into the search of the page. It takes the first line of the body.
+    pub search: Option<&'a str>,
     pub rows: &'a [Row],
     pub selected: Option<usize>,
     /// The first row on the screen.
@@ -104,6 +112,9 @@ pub struct App {
     keys: rows::Page,
     body: Rect,
     overview: Page,
+    /// What a search on the first screen looks through, from its start until it is cleared. It is
+    /// never shown itself. It is a page so that it loads, fails and refreshes as the others do.
+    everything: Option<Page>,
     /// The pages opened from the overview, the top one last.
     nested: Vec<Page>,
     /// The list of keys while it is open. It lies over the pages, which load and refresh below it.
@@ -140,6 +151,7 @@ impl App {
             keys: rows::keys(&keys.groups()),
             body,
             overview: Page::new(Query::Overview, vec![], now),
+            everything: None,
             nested: vec![],
             help: None,
             last_load: 0,
@@ -164,12 +176,11 @@ impl App {
             return;
         }
         self.body = body;
-        let height = self.height();
         for page in self.pages_mut() {
-            page.list.settle(height);
+            page.settle(body);
         }
         if let Some(list) = &mut self.help {
-            list.settle(height);
+            list.settle(usize::from(body.height));
         }
     }
 
@@ -189,6 +200,8 @@ impl App {
             Action::Open => return self.open(now),
             Action::Copy => return self.copy(now),
             Action::Help | Action::Back | Action::Leave if self.help.is_some() => self.help = None,
+            Action::Search => return self.start_search(now),
+            Action::Leave if self.top().search.is_some() => self.clear_search(),
             Action::Back => {
                 self.nested.pop();
             }
@@ -208,8 +221,33 @@ impl App {
         vec![]
     }
 
-    /// Asks again for the overview, and for the top page if its answer can change. Does
-    /// nothing while a refresh is running.
+    /// Whether characters are the text of a search and not keys.
+    pub fn is_typing(&self) -> bool {
+        self.help.is_none() && self.top().search.is_some()
+    }
+
+    /// Adds to the text of the search on the page that is shown, and looks once for all of it.
+    pub fn type_text(&mut self, text: &str) {
+        self.edit(|before| before.push_str(text));
+    }
+
+    /// Takes the last character away, as a person sees it.
+    pub fn erase(&mut self) {
+        self.edit(|text| text.truncate(text::without_last(text).len()));
+    }
+
+    /// Another text shows its matches from the first one on.
+    fn edit(&mut self, change: impl FnOnce(&mut String)) {
+        let page = self.nested.last_mut().unwrap_or(&mut self.overview);
+        if let Some(search) = &mut page.search {
+            change(&mut search.text);
+            search.left = None;
+            self.narrow();
+        }
+    }
+
+    /// Asks again for the overview, and for the top page if its answer can change, or for what a
+    /// search on the overview looks through. Does nothing while a refresh is running.
     pub fn refresh(&mut self) -> Vec<Effect> {
         if self.refresh.is_some() {
             return vec![];
@@ -259,16 +297,59 @@ impl App {
 
     /// Returns the error that the page itself does not show.
     fn show(&mut self, load: LoadId, answer: Result<Answer, GitError>, now: Now) -> Option<Span> {
-        let height = self.height();
+        let body = self.body;
         let home = self.home.clone();
         let page = self.pages_mut().find(|page| page.load == Some(load))?;
-        page.load = None;
-        let rows = match answer {
-            Ok(answer) => page.take(load, answer, home.as_deref(), now.unix)?,
-            Err(error) => return page.fail(&error),
+        let error = page.receive(load, answer, home.as_deref(), now.unix, body);
+        self.gather(now.unix);
+        self.narrow();
+        error
+    }
+
+    /// Puts together what a search on the first screen looks through, from the two answers it needs.
+    fn gather(&mut self, now: Timestamp) {
+        let Some(everything) = &mut self.everything else {
+            return;
         };
-        page.list.replace(rows, height);
-        None
+        if let (State::Overview(overview), State::Contents(contents)) =
+            (&self.overview.state, &everything.state)
+        {
+            everything.list.rows = rows::everything(overview, contents, self.home.as_deref(), now);
+        }
+    }
+
+    /// Looks again for what is typed on the page that is shown.
+    fn narrow(&mut self) {
+        match self.nested.last_mut() {
+            Some(page) => page.narrow(None, self.body),
+            None => self.overview.narrow(self.everything.as_ref(), self.body),
+        }
+    }
+
+    /// Opens the line for the text. A diff has nothing to find.
+    fn start_search(&mut self, now: Now) -> Vec<Effect> {
+        let page = self.nested.last_mut().unwrap_or(&mut self.overview);
+        if self.help.is_some() || page.search.is_some() || matches!(page.query, Query::Diff(_)) {
+            return vec![];
+        }
+        self.toast = None;
+        page.start_search(self.body);
+        if !self.nested.is_empty() {
+            return vec![];
+        }
+        let load = self.next_load();
+        let everything = self
+            .everything
+            .insert(Page::new(Query::Contents, vec![], now));
+        vec![everything.ask(load)]
+    }
+
+    fn clear_search(&mut self) {
+        let page = self.nested.last_mut().unwrap_or(&mut self.overview);
+        page.clear_search(self.body);
+        if self.nested.is_empty() {
+            self.everything = None;
+        }
     }
 
     /// Colors the patch that `load` brought, from its line `first` on.
@@ -317,42 +398,42 @@ impl App {
                 repository: &self.repository,
                 nested: true,
                 header: &self.keys.header,
+                search: None,
                 rows: &list.rows,
                 selected: None,
                 top: list.top,
                 footer: footer(&self.hints.list),
             };
         }
-        let hints = if nested {
-            &self.hints.nested
-        } else {
-            &self.hints.first_page
+        let hints = match &page.search {
+            Some(_) => &self.hints.typing,
+            None if matches!(page.query, Query::Diff(_)) => &self.hints.diff,
+            None if nested => &self.hints.nested,
+            None => &self.hints.first_page,
         };
+        let list = page.shown();
         View {
             repository: &self.repository,
             nested,
             header: &page.header,
-            rows: if page.is_early(now) {
-                &[]
-            } else {
-                &page.list.rows
-            },
-            selected: page.list.index(),
-            top: page.list.top,
+            search: page.search.as_ref().map(|search| search.text.as_str()),
+            rows: if page.is_early(now) { &[] } else { &list.rows },
+            selected: list.index(),
+            top: list.top,
             footer: footer(hints),
         }
     }
 
-    fn height(&self) -> usize {
-        usize::from(self.body.height)
-    }
-
     fn pages(&self) -> impl Iterator<Item = &Page> {
-        iter::once(&self.overview).chain(&self.nested)
+        iter::once(&self.overview)
+            .chain(&self.everything)
+            .chain(&self.nested)
     }
 
     fn pages_mut(&mut self) -> impl Iterator<Item = &mut Page> {
-        iter::once(&mut self.overview).chain(&mut self.nested)
+        iter::once(&mut self.overview)
+            .chain(&mut self.everything)
+            .chain(&mut self.nested)
     }
 
     fn top(&self) -> &Page {
@@ -361,14 +442,17 @@ impl App {
 
     /// The rows that the keys and the mouse act on.
     fn list(&self) -> &List {
-        self.help.as_ref().unwrap_or(&self.top().list)
+        self.help.as_ref().unwrap_or(self.top().shown())
     }
 
     /// The same, with the number of rows that are on the screen.
     fn list_mut(&mut self) -> (&mut List, usize) {
-        let height = self.height();
         let top = self.nested.last_mut().unwrap_or(&mut self.overview);
-        (self.help.as_mut().unwrap_or(&mut top.list), height)
+        let height = top.height(self.body);
+        match &mut self.help {
+            Some(list) => (list, usize::from(self.body.height)),
+            None => (top.shown_mut(), height),
+        }
     }
 
     fn say(&mut self, text: impl AsRef<str>, now: Now) {
@@ -433,7 +517,8 @@ impl App {
         let mut waiting = vec![self.next_load()];
         let mut effects = vec![self.overview.ask(waiting[0])];
         let load = self.next_load();
-        if let Some(top) = self.nested.last_mut()
+        let top = self.nested.last_mut().or(self.everything.as_mut());
+        if let Some(top) = top
             && top.load.is_none()
             && top.can_change()
         {
@@ -457,6 +542,8 @@ struct Page {
     state: State,
     /// The answer it waits for.
     load: Option<LoadId>,
+    /// While the line for it is open.
+    search: Option<Search>,
 }
 
 enum State {
@@ -467,7 +554,19 @@ enum State {
     /// The first load failed, and the rows say why.
     Failed,
     Ready,
+    /// The search needs these two answers together, also when only one of them is new.
+    Overview(Overview),
+    Contents(Contents),
     Diff(Diff),
+}
+
+#[derive(Default)]
+struct Search {
+    text: String,
+    /// What the text leaves of the rows. None while no word is typed: the page then shows them all.
+    left: Option<List>,
+    /// How many rows the page scrolled to make room for the line.
+    scrolled: usize,
 }
 
 impl Page {
@@ -480,7 +579,110 @@ impl Page {
                 shows_at: now.instant + LOADING_SHOWS_AFTER,
             },
             load: None,
+            search: None,
         }
+    }
+
+    /// The rows on the screen: all of them, or what a search leaves.
+    fn shown(&self) -> &List {
+        let left = self.search.as_ref().and_then(|search| search.left.as_ref());
+        left.unwrap_or(&self.list)
+    }
+
+    fn shown_mut(&mut self) -> &mut List {
+        let left = self.search.as_mut().and_then(|search| search.left.as_mut());
+        left.unwrap_or(&mut self.list)
+    }
+
+    /// How many rows fit into `body`. A search has its first line.
+    fn height(&self, body: Rect) -> usize {
+        usize::from(body.height).saturating_sub(usize::from(self.search.is_some()))
+    }
+
+    fn settle(&mut self, body: Rect) {
+        let height = self.height(body);
+        self.list.settle(height);
+        self.shown_mut().settle(height);
+    }
+
+    /// Looks for what is typed in the rows of `everything`, or else in those of the page. The
+    /// selected row stays selected if it is still there.
+    fn narrow(&mut self, everything: Option<&Page>, body: Rect) {
+        let height = self.height(body);
+        let Some(rows) = self.matches(everything) else {
+            return;
+        };
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        match &mut search.left {
+            Some(left) => left.replace(rows, height),
+            None => {
+                let mut left = List::new(rows);
+                left.settle(height);
+                search.left = Some(left);
+            }
+        }
+    }
+
+    /// None while no word is typed.
+    fn matches(&self, everything: Option<&Page>) -> Option<Vec<Row>> {
+        let words = Words::new(&self.search.as_ref()?.text);
+        if words.is_empty() {
+            return None;
+        }
+        // Without an answer the rows say that it is loading or why it failed.
+        let mut pages = iter::once(self).chain(everything);
+        if let Some(page) = pages.find(|page| !page.is_answered()) {
+            return Some(page.list.rows.clone());
+        }
+        let left = search::narrow(&everything.unwrap_or(self).list.rows, &words);
+        Some(if left.is_empty() {
+            rows::no_match()
+        } else {
+            left
+        })
+    }
+
+    fn start_search(&mut self, body: Rect) {
+        let top = self.list.top;
+        self.search = Some(Search::default());
+        self.settle(body);
+        if let Some(search) = &mut self.search {
+            search.scrolled = self.list.top.saturating_sub(top);
+        }
+    }
+
+    /// Shows all rows again. The selected one stays selected if it is among them, or else the one
+    /// from before is selected again.
+    fn clear_search(&mut self, body: Rect) {
+        let Some(search) = self.search.take() else {
+            return;
+        };
+        let selected = search.left.and_then(|left| left.selected);
+        if let Some(index) = selected.and_then(|id| self.list.same_thing(&id)) {
+            self.list.selected = self.list.rows[index].id().cloned();
+        }
+        self.list.top = self.list.top.saturating_sub(search.scrolled);
+        self.settle(body);
+    }
+
+    /// Takes what git answered. Returns the error that the page itself does not show.
+    fn receive(
+        &mut self,
+        load: LoadId,
+        answer: Result<Answer, GitError>,
+        home: Option<&Path>,
+        now: Timestamp,
+        body: Rect,
+    ) -> Option<Span> {
+        self.load = None;
+        let rows = match answer {
+            Ok(answer) => self.take(load, answer, home, now)?,
+            Err(error) => return self.fail(&error),
+        };
+        self.list.replace(rows, self.height(body));
+        None
     }
 
     fn ask(&mut self, load: LoadId) -> Effect {
@@ -498,6 +700,11 @@ impl Page {
     /// Too early to say that it is loading.
     fn is_early(&self, now: Now) -> bool {
         matches!(self.state, State::Loading { shows_at } if now.instant < shows_at)
+    }
+
+    /// Whether the rows are those of an answer.
+    fn is_answered(&self) -> bool {
+        !matches!(self.state, State::Loading { .. } | State::Failed)
     }
 
     /// Whether git may answer differently the next time.
@@ -533,7 +740,20 @@ impl Page {
                 let path = target.path.clone();
                 return self.take_patch(load, &path, patch);
             }
-            (Query::Overview, Answer::Overview(overview)) => rows::overview(&overview, home, now),
+            (Query::Overview, Answer::Overview(overview)) => {
+                let page = rows::overview(&overview, home, now);
+                self.state = State::Overview(overview);
+                self.header = page.header;
+                return Some(page.rows);
+            }
+            (Query::Contents, Answer::Contents(contents)) => {
+                self.state = State::Contents(contents);
+                return None;
+            }
+            (Query::File { .. }, Answer::File(commits)) => rows::Page {
+                header: mem::take(&mut self.header),
+                rows: rows::file(&commits, now),
+            },
             (Query::Commit(_), Answer::Commit(detail)) => rows::commit(&detail, now),
             (Query::Branch(_), Answer::Branch(detail)) => rows::branch(&detail, now),
             (Query::Worktree(_), Answer::Worktree(detail)) => rows::worktree(&detail, home, now),
@@ -569,16 +789,13 @@ impl Page {
 
     /// Shows the error as rows, or returns it when there are rows of an earlier answer to keep.
     fn fail(&mut self, error: &GitError) -> Option<Span> {
-        match self.state {
-            State::Loading { .. } | State::Failed => {
-                self.state = State::Failed;
-                self.list = List::new(rows::failure(error));
-                None
-            }
-            State::Ready | State::Diff(_) => {
-                Some(Span::new(Role::Error, text::one_line(&error.to_string())))
-            }
+        if self.is_answered() {
+            let error = text::one_line(&error.to_string());
+            return Some(Span::new(Role::Error, error));
         }
+        self.state = State::Failed;
+        self.list = List::new(rows::failure(error));
+        None
     }
 }
 
@@ -645,6 +862,15 @@ impl List {
     fn index(&self) -> Option<usize> {
         let selected = self.selected.as_ref()?;
         self.rows.iter().position(|row| row.id() == Some(selected))
+    }
+
+    /// The row with this id, or else one of the same file in another list of files.
+    fn same_thing(&self, id: &RowId) -> Option<usize> {
+        let row = |is_it: &dyn Fn(&RowId) -> bool| {
+            let mut rows = self.rows.iter();
+            rows.position(|row| row.id().is_some_and(is_it))
+        };
+        row(&|other| other == id).or_else(|| row(&|other| other.is_same_file(id)))
     }
 
     fn item(&self) -> Option<&Item> {

@@ -89,7 +89,7 @@ fn the_overview_shows_the_four_sections_in_the_order_of_the_mock() {
       i12-yazi-float  ~/dotfiles/.bonsai/i12-yazi-float ‖ 3 changes  ↑2  4m
       i13-herdrex-trial  ~/dotfiles/.bonsai/i13-herdrex-trial ‖ clean  ↑5  26m
 ───
-  ↑↓ select   → open   ? keys   y copy   Esc close",
+  ↑↓ select   → open   / search   ? keys   y copy   Esc close",
         ),
     );
 }
@@ -341,7 +341,7 @@ fn a_diverged_worktree_shows_its_changes_above_what_its_branch_shows() {
   CHANGED SINCE MAIN
     A  src/tea.rs ‖ +2 −0
 ───
-  ↑↓ select   → open   ← back   ? keys   y copy   q close",
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
         ),
     );
 }
@@ -400,7 +400,7 @@ fn a_merged_worktree_says_so_and_shows_its_history_below_its_changes() {
     ● feat(tea): choose the leaves ‖ 07d7601   18h
     ● feat(tea): set out two cups ‖ 1ffd124    3d
 ───
-  ↑↓ select   → open   ← back   ? keys   y copy   q close",
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
         ),
     );
 }
@@ -429,7 +429,7 @@ fn the_worktree_of_the_base_has_a_heading_above_its_history() {
     ● feat(tea): choose the leaves ‖ 07d7601   18h
     ● feat(tea): set out two cups ‖ 1ffd124    3d
 ───
-  ↑↓ select   → open   ← back   ? keys   y copy   q close",
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
         ),
     );
     session.press(NextGroup);
@@ -467,7 +467,7 @@ fn the_worktree_hiroen_was_opened_in_opens_like_any_other() {
   CHANGED SINCE MAIN
     A  src/tea.rs ‖ +2 −0
 ───
-  ↑↓ select   → open   ← back   ? keys   y copy   q close",
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
         ),
     );
 }
@@ -495,7 +495,7 @@ fn a_detached_worktree_is_called_so_and_shows_what_led_to_its_commit() {
   CHANGED SINCE MAIN
     A  src/tea.rs ‖ +2 −0
 ───
-  ↑↓ select   → open   ← back   ? keys   y copy   q close",
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
         ),
     );
 }
@@ -522,7 +522,7 @@ fn a_worktree_without_changes_keeps_the_heading_and_selects_its_last_commit() {
   CHANGED SINCE MAIN
     A  src/tea.rs ‖ +2 −0
 ───
-  ↑↓ select   → open   ← back   ? keys   y copy   q close",
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
         ),
     );
 }
@@ -995,7 +995,7 @@ fn a_refresh_reloads_only_pages_whose_answer_can_change() {
     }
 }
 
-const EVERY_ACTION: [Action; 17] = [
+const EVERY_ACTION: [Action; 18] = [
     Up,
     Down,
     PageUp,
@@ -1010,6 +1010,7 @@ const EVERY_ACTION: [Action; 17] = [
     Quit,
     Copy,
     Refresh,
+    Search,
     Help,
     Click { y: 4 },
     Click { y: 90 },
@@ -1408,10 +1409,10 @@ fn a_terminal_of_80_columns_shows_every_hint_whole() {
     let expected = screen(
         80,
         "
-  ↑↓ select   → open   ? keys   y copy   Esc close ‖ 67%
-  ↑↓ select   → open   ← back   ? keys   y copy   q close ‖ 33%
-  ↑↓ select   → open   ← back   ? keys   y copy   q close ‖ 100%
-  ← back   q close",
+  ↑↓ select   → open   / search   ? keys   y copy   Esc close ‖ 67%
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close ‖ 33%
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close ‖ 100%
+  ← back   q close ‖ 95%",
     );
     assert_screen(footers, expected);
 }
@@ -1419,14 +1420,14 @@ fn a_terminal_of_80_columns_shows_every_hint_whole() {
 /// Actions by their names, each with the keys that the configuration gives it.
 type Changes<'a> = &'a [(&'a str, &'a [&'a str])];
 
-/// A terminal of 80 columns and 24 rows, with these keys in the configuration.
+/// A terminal that shows the whole list of keys, with these keys in the configuration.
 fn with_keys(changes: Changes) -> Session {
     let mut keys = Keys::default();
     for (name, texts) in changes {
         let own: Vec<Key> = texts.iter().map(|text| text.parse().unwrap()).collect();
         keys.bind(Keys::action_named(name).unwrap(), &own);
     }
-    let session = Session::open(World::new(), 80, 24);
+    let session = Session::open(World::new(), 80, 25);
     Session {
         app: session.app.with_keys(&keys),
         ..session
@@ -1447,7 +1448,7 @@ fn the_list_of_keys_shows_the_keys_of_the_configuration() {
     assert_eq!(lines[4], "    ↓ j Ctrl-N        down");
     assert_eq!(lines[16], "    x Ctrl-G Ctrl-C   close");
     assert_eq!(lines[19], "    Alt-w             copy");
-    assert_eq!(lines[23], "  ← back   x close");
+    assert_eq!(lines[24], "  ← back   x close");
 }
 
 /// `Ctrl-C` closes hiroen whatever the file says.
@@ -1464,8 +1465,8 @@ fn the_list_of_keys_says_which_action_has_no_key() {
     assert_eq!(lines[16], "    Ctrl-C           close");
     assert_eq!(lines[19], "    ?                copy");
     assert_eq!(lines[20], "    no key           refresh");
-    assert_eq!(lines[21], "    Ctrl-K           help");
-    assert_eq!(lines[23], "  ← back   Ctrl-C close");
+    assert_eq!(lines[22], "    Ctrl-K           help");
+    assert_eq!(lines[24], "  ← back   Ctrl-C close");
 }
 
 /// The key that opened the list always closes it, so there is always one to name.
@@ -1487,7 +1488,7 @@ fn the_footer_of_the_list_of_keys_names_a_key_that_leads_back() {
     for (changes, footer) in cases {
         let mut session = with_keys(changes);
         session.press(Help);
-        assert_eq!(session.lines()[23], footer);
+        assert_eq!(session.lines()[24], footer);
     }
 }
 
@@ -1505,11 +1506,13 @@ fn a_wide_key_keeps_the_actions_of_the_list_in_line() {
     assert_eq!(lines[13], "    日 →                open");
 }
 
-/// It has as many rows as a terminal of this size shows, so there is no percentage.
+/// It has as many rows as a terminal of 25 lines shows. With one line less it scrolls.
 #[test]
-fn the_list_of_keys_shows_every_action_and_fits_a_terminal_of_80_by_24() {
+fn the_list_of_keys_shows_every_action() {
     let mut session = Session::open(World::new(), 80, 24);
     session.press(Help);
+    assert!(session.lines()[23].ends_with(" 95%"));
+    session.resize(80, 25);
     assert_screen(
         session.lines(),
         screen(
@@ -1536,6 +1539,7 @@ fn the_list_of_keys_shows_every_action_and_fits_a_terminal_of_80_by_24() {
   OTHER
     y                copy
     r                refresh
+    /                search
     ?                help
 ───
   ← back   q close",
@@ -1587,18 +1591,19 @@ fn the_list_of_keys_scrolls_in_a_small_window_and_opens_at_its_top_again() {
     session.press(Help);
     let top = session.lines();
     assert_eq!(top[2], "  MOVE");
-    assert!(top[9].ends_with("30%"), "6 of 20 rows: {top:#?}");
+    assert!(top[9].ends_with("29%"), "6 of 21 rows: {top:#?}");
     for (action, first) in [
         (Down, "    ↑ k              up"),
         (Down, "    ↓ j              down"),
         (Up, "    ↑ k              up"),
         (PageDown, "    g                first"),
         (PageUp, "    ↑ k              up"),
-        (Last, "    q Ctrl-C         close"),
-        (Down, "    q Ctrl-C         close"),
+        (Last, ""),
+        (Down, ""),
+        (Up, "    q Ctrl-C         close"),
         (First, "  MOVE"),
         (Up, "  MOVE"),
-        (Last, "    q Ctrl-C         close"),
+        (Last, ""),
     ] {
         session.press(action);
         assert_eq!(session.lines()[2], first, "after {action:?}");
@@ -1621,7 +1626,10 @@ fn a_new_window_size_keeps_the_list_of_keys_and_the_row_below_it_in_sight() {
     session.press_all([Help, Last]);
     session.resize(80, 14);
     let lines = session.lines();
-    assert_eq!(lines[2], "  OPEN AND CLOSE", "no empty rows: {lines:#?}");
+    assert_eq!(
+        lines[2], "    → l Enter        open",
+        "no empty rows: {lines:#?}"
+    );
     assert_eq!(lines[11], "    ?                help");
     session.resize(80, 5);
     session.press(Back);
@@ -1823,4 +1831,201 @@ fn one_of_something_is_not_written_as_many() {
     let lines = session.lines();
     assert!(lines[0].contains("   1 file  "), "{}", lines[0]);
     assert_eq!(lines[7], "      all 1 commit ›");
+}
+
+/// Opens the search on the page that is shown and types into it.
+fn search(session: &mut Session, text: &str) {
+    session.press(Search);
+    session.app.type_text(text);
+}
+
+/// Wherever the page is scrolled to. At the bottom, the rows have to move up by a line.
+#[test]
+fn slash_puts_a_line_above_the_same_rows_and_escape_takes_it_away_again() {
+    for (downs, ups) in [(0, 0), (3, 0), (8, 0), (8, 2), (20, 0), (20, 6), (40, 0)] {
+        let mut session = Session::open(World::new(), 100, 14);
+        session.press_all(vec![Down; downs]);
+        session.press_all(vec![Up; ups]);
+        let before = session.lines();
+        let selected = session.selected();
+
+        session.press(Search);
+        let lines = session.lines();
+        assert_eq!(lines[2], "  /▏", "{downs} down, {ups} up");
+        assert_eq!(session.selected(), selected, "{downs} down, {ups} up");
+        let mut rows = before[2..12].windows(9);
+        assert!(rows.any(|rows| rows == &lines[3..12]), "{lines:#?}");
+
+        assert_eq!(session.press(Leave), []);
+        assert_screen(session.lines(), before);
+    }
+}
+
+/// A changed file is under CHANGES and not under FILES then. What the full list does not have, such
+/// as an old commit or a file without a change, leads back to the row from before.
+#[test]
+fn escape_stays_on_the_row_if_the_full_list_has_it() {
+    for (text, found, after) in [
+        (
+            "float.lua",
+            ".config/rex/float.lua",
+            "M  .config/rex/float.lua",
+        ),
+        ("git.lua", ".config/rex/git.lua", "+  .config/rex/git.lua"),
+        (
+            "diffdeck.lua",
+            "● refactor(rex): move",
+            "● refactor(rex): move",
+        ),
+        ("remote-nix", "remote-nix  fix", "remote-nix  fix"),
+        ("trial", "i13-herdrex-trial  ~/", "i13-herdrex-trial  ~/"),
+        (
+            "readme.md",
+            "docs/float/README.md",
+            "M  .config/rex/explorer.lua",
+        ),
+        (
+            "start again",
+            "● fix(nvim): start",
+            "M  .config/rex/explorer.lua",
+        ),
+        ("zzz", "", "M  .config/rex/explorer.lua"),
+    ] {
+        let mut session = Session::open(World::new(), 100, 34);
+        session.press_all([Down; 2]);
+        search(&mut session, text);
+        if !found.is_empty() {
+            assert!(session.selected().starts_with(found), "{text}");
+        }
+        session.press(Leave);
+        assert!(session.selected().starts_with(after), "{text}");
+        assert_eq!(session.lines()[2], "  CHANGES 6", "{text}");
+    }
+}
+
+#[test]
+fn letters_show_at_once_and_the_matches_when_git_has_answered() {
+    let mut session = Session::open(World::new(), 100, 34);
+    let overview = session.lines();
+    session.hold = true;
+    session.press(Search);
+    // The body has 30 rows, and the line takes one.
+    assert_eq!(session.lines()[3..32], overview[2..31]);
+    session.app.type_text("float");
+    let lines = session.lines();
+    assert_eq!(lines[2..5], ["  /float▏", "    Loading…", ""]);
+    session.answer_held();
+    let lines = session.lines();
+    assert_eq!(lines[2..4], ["  /float▏", "  FILES 3"]);
+    assert!(session.selected().contains("rex-explorer-float.patch"));
+}
+
+/// hiroen can be searched as soon as it is open.
+#[test]
+fn a_search_can_start_before_the_overview_is_there() {
+    let mut session = Session::closed(World::new(), 100, 34);
+    session.hold = true;
+    session.refresh();
+    search(&mut session, "float");
+    assert_eq!(session.lines()[2..4], ["  /float▏", ""]);
+    session.elapsed = Duration::from_millis(60);
+    assert_eq!(session.lines()[2..4], ["  /float▏", "    Loading…"]);
+    // The files and commits come first, and the overview is still missing.
+    session.held.reverse();
+    let (load, query) = session.held.remove(0);
+    assert_eq!(query, Query::Contents);
+    let contents = session.world.answer(&query);
+    session.app.receive(load, contents, session.now());
+    assert_eq!(session.lines()[3], "    Loading…");
+    session.answer_held();
+    assert_eq!(session.lines()[3], "  FILES 3");
+    session.press(Leave);
+    assert_eq!(session.lines()[2], "  CHANGES 6");
+}
+
+#[test]
+fn a_search_whose_answer_fails_says_why_until_a_refresh_works() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.world.failure = Some(failure());
+    search(&mut session, "float");
+    let failed = [
+        "  /float▏",
+        "    git status: fatal: bad index",
+        "    fatal: ␛[31mgiving up",
+        "",
+    ];
+    assert_eq!(session.lines()[2..6], failed);
+    session.world.failure = None;
+    session.refresh();
+    let found = session.lines();
+    assert_eq!(found[2..4], ["  /float▏", "  FILES 3"]);
+
+    // Now there are rows to keep, and the footer says it.
+    session.press(Down);
+    let selected = session.selected();
+    session.world.failure = Some(failure());
+    session.refresh();
+    let lines = session.lines();
+    assert_eq!(lines[2..4], found[2..4]);
+    assert_eq!(session.selected(), selected);
+    assert!(lines[33].starts_with("  git status: fatal: bad index"));
+    session.world.failure = None;
+    session.refresh();
+    assert!(session.lines()[33].starts_with("  type to narrow"));
+}
+
+#[test]
+fn a_search_that_finds_nothing_says_so() {
+    let mut session = Session::open(World::new(), 100, 8);
+    search(&mut session, "float zzz");
+    let lines = session.lines();
+    assert_eq!(lines[2..5], ["  /float zzz▏", "    Nothing matches", ""]);
+    session.press_all([Open, Copy, Down, NextGroup]);
+    assert_eq!(session.lines(), lines, "there is no row to act on");
+}
+
+/// か with a mark of its own and the family are several characters each, but one on the screen.
+#[test]
+fn backspace_takes_away_what_looks_like_one_character() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Down; 9]);
+    session.press(Search);
+    let empty = session.lines();
+    session.app.type_text("か\u{3099}x👨‍👩‍👧");
+    for text in ["か\u{3099}x", "か\u{3099}", "", ""] {
+        session.app.erase();
+        assert_eq!(session.lines()[2], format!("  /{text}▏"));
+    }
+    assert_screen(session.lines(), empty);
+}
+
+/// The screen of the contract. A match in the name of a file comes before one in a folder, and a
+/// word can also be in the body of a commit, which no row shows.
+#[test]
+fn a_search_lists_what_matches_under_the_headings_that_have_something() {
+    let mut session = Session::open(World::new(), 100, 16);
+    search(&mut session, "float");
+    assert_screen(
+        session.lines(),
+        screen(
+            100,
+            "
+  dotfiles  main ↑1   6 files  +306 −31
+───
+  /float▏
+  FILES 3
+▎   .config/nix/pkgs/rex-explorer-float.patch
+    .config/rex/float.lua
+    docs/float/README.md
+  COMMITS 2
+    ● refactor(rex): move the float toggle out of diffdeck.lua ‖ 7f9ccd2    3h
+    ● fix(nvim): start again ‖ 1d0cf2a    4w
+  WORKTREES 1
+      i12-yazi-float  ~/dotfiles/.bonsai/i12-yazi-float ‖ 3 changes  ↑2  4m
+
+
+───
+  type to narrow   ↑↓ select   → open   Tab next section   Esc clear",
+        ),
+    );
 }

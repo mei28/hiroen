@@ -49,6 +49,12 @@ pub fn prefix(text: &str, room: usize) -> (&str, usize) {
     (text, used)
 }
 
+/// `text` without its last grapheme, which can be several characters.
+pub fn without_last(text: &str) -> &str {
+    let last = text.grapheme_indices(true).next_back();
+    last.map_or(text, |(start, _)| &text[..start])
+}
+
 /// The age as git's `%cr` words it, without " ago".
 pub fn long_age(time: Timestamp, now: Timestamp) -> String {
     let count = |number: i64, unit: &str| {

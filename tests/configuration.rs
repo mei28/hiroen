@@ -129,7 +129,7 @@ back = ["ctrl+b"]
     );
     let repository = repository();
     let mut terminal = settings.open(&repository.root());
-    terminal.wait_for("  Ctrl-P Ctrl-N select   → open   ? keys   y copy   Esc close");
+    terminal.wait_for("  Ctrl-P Ctrl-N select   → open   / search   ? keys   y copy   Esc close");
     wait_for_selected(&mut terminal, "a.txt");
     terminal.press(key::RIGHT);
     terminal.wait_for("  Ctrl-P Ctrl-N select   → open   Ctrl-B back   ? keys   y copy   q close");
@@ -177,7 +177,7 @@ help = ["ctrl+k"]
     );
     let repository = repository();
     let mut terminal = settings.open(&repository.root());
-    terminal.wait_for("→ open   Ctrl-K keys   y copy");
+    terminal.wait_for("→ open   / search   Ctrl-K keys   y copy");
     wait_for_selected(&mut terminal, "a.txt");
     terminal.press(CONTROL_N);
     terminal.press("?");
@@ -209,7 +209,7 @@ fn without_a_key_the_list_of_keys_does_not_open() {
     let settings = Settings::new("[keys]\nhelp = []\n");
     let repository = repository();
     let mut terminal = settings.open(&repository.root());
-    terminal.wait_for("→ open   y copy");
+    terminal.wait_for("→ open   / search   y copy");
     wait_for_selected(&mut terminal, "a.txt");
     terminal.press("?");
     terminal.press("y");
@@ -404,7 +404,7 @@ const MISTAKES: &[(&[u8], usize, &str)] = &[
         b"[keys]\ndown = []\nopne = [\"o\"]\n",
         3,
         "hiroen has no action \"opne\", only up, down, page_up, page_down, first, last, next_section, \
-         previous_section, open, back, back_or_close, close, copy, refresh, help",
+         previous_section, open, back, back_or_close, close, copy, refresh, search, help",
     ),
     (
         b"keys = [\"j\"]\n",
@@ -723,7 +723,7 @@ fn ends_with_only(settings: &Settings, message: &str) {
     terminal.wait_for_exit();
 }
 
-const ACTIONS: [&str; 15] = [
+const ACTIONS: [&str; 16] = [
     "up",
     "down",
     "page_up",
@@ -738,6 +738,7 @@ const ACTIONS: [&str; 15] = [
     "close",
     "copy",
     "refresh",
+    "search",
     "help",
 ];
 

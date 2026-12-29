@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    io,
+    io, mem,
     ops::ControlFlow,
     path::PathBuf,
     sync::{
@@ -24,11 +24,11 @@ use signal_hook::{
 };
 
 use crate::{
-    app::{App, Effect, LoadId, Now},
+    app::{Action, App, Effect, LoadId, Now},
     config::Config,
     git::GitError,
     highlight,
-    keys::{self, Keys},
+    keys::{self, Edit, Keys},
     model::{Answer, Patch, Query, SyntaxSpans, Timestamp},
     terminal::{
         Reader, Screen,
@@ -98,6 +98,7 @@ where
         if session.escape_when_due()?.is_break() {
             return session.screen.leave();
         }
+        session.find_typed();
         session.refresh_when_due()?;
         session.stop_unwanted_loads();
         session.draw()?;
@@ -157,6 +158,8 @@ struct Session<A> {
     keys: Keys,
     parser: Parser,
     escape_until: Option<Instant>,
+    /// The end of the text of a search, which the page has not looked for yet.
+    typed: String,
     shows_rgb: bool,
     /// Those of the configuration.
     colors: Option<Colors>,
@@ -208,6 +211,7 @@ where
             screen,
             parser: Parser::default(),
             escape_until: None,
+            typed: String::new(),
             shows_rgb: setup.shows_rgb,
             theme: theme(&palette, setup.shows_rgb, colors.as_ref()),
             colors,
@@ -276,6 +280,19 @@ where
 
     fn handle_input(&mut self, input: Input) -> io::Result<ControlFlow<()>> {
         let action = match input {
+            Input::Key(key) if self.app.is_typing() => match Edit::of(&key) {
+                Some(Edit::Insert(character)) => {
+                    self.typed.push(character);
+                    None
+                }
+                Some(Edit::Erase) => {
+                    self.find_typed();
+                    self.app.erase();
+                    None
+                }
+                Some(Edit::Clear) => Some(Action::Leave),
+                None => self.keys.action(&key),
+            },
             Input::Key(key) => self.keys.action(&key),
             Input::Mouse(mouse) => keys::mouse_action(&mouse),
             Input::Attributes => {
@@ -294,10 +311,18 @@ where
         };
         match action {
             Some(action) => {
+                self.find_typed();
                 let effects = self.app.apply(action, now());
                 self.perform(effects)
             }
             None => Ok(ControlFlow::Continue(())),
+        }
+    }
+
+    /// Hands over the characters that have arrived together, so that the page looks for them once.
+    fn find_typed(&mut self) {
+        if !self.typed.is_empty() {
+            self.app.type_text(&mem::take(&mut self.typed));
         }
     }
 

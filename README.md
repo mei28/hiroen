@@ -42,6 +42,7 @@ These are the standard keys. The [configuration](#configuration) can change them
 | `g`, `G` | First, last row |
 | `y` | Copy the path of a file or worktree, `path:line` in a diff, the full SHA of a commit, or the name of a branch |
 | `r` | Read again now |
+| `/` | Find. Type, and only the rows that match stay. The first screen then also has every file and every commit. `Esc` shows all rows again |
 | `?` | Show every key that works now. `?` again leads back, and so do `←` and `Esc` |
 | `Esc` | Back, or close on the first screen |
 | `q`, `Ctrl-C` | Close |
@@ -214,6 +215,7 @@ back_or_close = ["esc"]             # closes hiroen on the first screen
 close = ["q"]
 copy = ["y"]
 refresh = ["r"]
+search = ["/"]
 help = ["?"]                        # every key that works now
 
 [colors]

@@ -1,6 +1,7 @@
 //! Answers to rows: what each page shows.
 
 use std::{
+    collections::BTreeMap,
     fmt::Display,
     path::{Path, PathBuf},
     rc::Rc,
@@ -10,11 +11,12 @@ use crate::{
     git::GitError,
     keys::Group,
     model::{
-        Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail, DiffRange,
-        DiffTarget, Divergence, Head, LineKind, Lineage, Overview, Patch, PatchLine, Query,
-        RefLabel, RepoPath, Sha, Standing, SyntaxSpans, Timestamp, Worktree, WorktreeDetail,
-        WorktreeState,
+        Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail, Contents,
+        DiffRange, DiffTarget, Divergence, FileCommit, Head, LineKind, Lineage, Overview, Patch,
+        PatchLine, Query, RefLabel, RepoPath, Sha, Standing, SyntaxSpans, Timestamp, Worktree,
+        WorktreeDetail, WorktreeState,
     },
+    search::Known,
     text,
     theme::{Role, Tint},
 };
@@ -74,6 +76,8 @@ pub struct Item {
     pub id: RowId,
     pub open: Option<Open>,
     pub copy: Option<String>,
+    /// None for a row that no search finds.
+    pub known: Option<Known>,
 }
 
 /// What a row stands for. Two answers to the same query give the same thing the same id.
@@ -96,6 +100,16 @@ pub enum RowId {
     },
 }
 
+impl RowId {
+    /// Whether both stand for one path, in whichever list of files.
+    pub fn is_same_file(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::File { path, .. }, Self::File { path: other, .. }) => path == other,
+            _ => false,
+        }
+    }
+}
+
 /// Which files a row is one of. It follows from the range of the file's diff, but leaves out
 /// the commits: they change when a commit is added, and the row still stands for the same file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +117,8 @@ pub enum FileList {
     Uncommitted,
     Untracked,
     Committed,
+    /// All that are there now, changed or not. The row has no diff of its own.
+    Everything,
 }
 
 impl FileList {
@@ -157,6 +173,12 @@ impl Row {
         }
     }
 
+    /// This heading above `count` of its rows. What else it says is about all of them, so it goes.
+    pub fn counting(&self, count: usize) -> Self {
+        let title = self.left.first().map_or("", Span::text);
+        Self::heading(title, Some(count))
+    }
+
     pub fn id(&self) -> Option<&RowId> {
         match &self.kind {
             Kind::Item(item) => Some(&item.id),
@@ -174,6 +196,10 @@ impl Row {
 
 pub fn loading() -> Vec<Row> {
     vec![message(Role::Dim, "Loading…")]
+}
+
+pub fn no_match() -> Vec<Row> {
+    vec![message(Role::Dim, "Nothing matches")]
 }
 
 /// Every action beside its keys, in columns that are the same for all groups.
@@ -229,6 +255,68 @@ pub fn overview(overview: &Overview, home: Option<&Path>, now: Timestamp) -> Pag
     Page {
         header: overview_header(overview),
         rows,
+    }
+}
+
+/// What a search on the first screen looks through: every file that is there now, every commit of
+/// HEAD, and the branches and worktrees of the overview.
+pub fn everything(
+    overview: &Overview,
+    contents: &Contents,
+    home: Option<&Path>,
+    now: Timestamp,
+) -> Vec<Row> {
+    let mut rows = every_file(&overview.changes, &contents.tracked);
+    rows.push(Row::heading("COMMITS", Some(contents.commits.len())));
+    rows.extend(history(&contents.commits, now));
+    rows.extend(branch_rows(&overview.branches, now));
+    rows.extend(worktree_rows(&overview.worktrees, home, now));
+    rows
+}
+
+/// The tracked files and the untracked ones by path, without those that are deleted on disk.
+fn every_file(changes: &[ChangedFile], tracked: &[RepoPath]) -> Vec<Row> {
+    // Each with its name in the last commit.
+    let mut files: BTreeMap<&RepoPath, &RepoPath> =
+        tracked.iter().map(|path| (path, path)).collect();
+    // A file that is untracked and also deleted in the index comes second as untracked.
+    for file in changes {
+        if file.kind == ChangeKind::Deleted {
+            files.remove(&file.path);
+        } else {
+            let committed_as = file.old_path.as_ref().unwrap_or(&file.path);
+            files.insert(&file.path, committed_as);
+        }
+    }
+    let mut rows = vec![Row::heading("FILES", Some(files.len()))];
+    rows.extend(files.into_iter().map(|(path, old)| any_file_row(path, old)));
+    rows
+}
+
+/// Opens the history of the file.
+fn any_file_row(path: &RepoPath, committed_as: &RepoPath) -> Row {
+    let shown = path.display();
+    let (folders, name) = split_path(&shown);
+    Row {
+        kind: Kind::of(Item {
+            id: RowId::File {
+                path: path.clone(),
+                list: FileList::Everything,
+            },
+            open: Some(Open::Page {
+                query: Query::File {
+                    path: path.clone(),
+                    committed_as: committed_as.clone(),
+                },
+                header: header(&shown, vec![]),
+            }),
+            copy: Some(shown.clone()),
+            known: Some(Known::by_path(folders, name)),
+        }),
+        ..Row::text(vec![
+            Span::new(Role::Dim, format!("  {folders}")),
+            Span::new(Role::Plain, name),
+        ])
     }
 }
 
@@ -298,6 +386,7 @@ fn all_commits_row(overview: &Overview) -> Row {
                 header: history_header(&overview.head),
             }),
             copy: None,
+            known: None,
         }),
         ..Row::text(vec![Span::new(Role::Dim, format!("    all {total} ›"))])
     }
@@ -317,6 +406,23 @@ pub fn history(commits: &[Commit], now: Timestamp) -> Vec<Row> {
         .iter()
         .map(|commit| commit_row(commit, now))
         .collect()
+}
+
+/// The commits of one file. Each opens what it did to the file, under the name the file had then.
+pub fn file(commits: &[FileCommit], now: Timestamp) -> Vec<Row> {
+    let mut rows = vec![Row::heading("COMMITS", Some(commits.len()))];
+    rows.extend(commits.iter().map(|found| {
+        let diff = Open::Page {
+            query: Query::Diff(DiffTarget {
+                path: found.path.clone(),
+                old_path: found.old_path.clone(),
+                range: DiffRange::Commit(found.commit.sha.clone()),
+            }),
+            header: header(found.path.display(), vec![]),
+        };
+        commit_row_to(&found.commit, diff, now)
+    }));
+    rows
 }
 
 fn header(title: impl AsRef<str>, note: Vec<Span>) -> Vec<Span> {
@@ -356,6 +462,7 @@ fn commit_row_to(commit: &Commit, open: Open, now: Timestamp) -> Row {
             id: RowId::Commit(commit.sha.clone()),
             open: Some(open),
             copy: Some(commit.sha.as_str().to_owned()),
+            known: Some(Known::by(&[&commit.subject, &commit.author, &commit.body])),
         }),
         ..Row::text(left)
     }
@@ -436,6 +543,7 @@ fn branch_row(branch: &Branch, base: Option<&str>, now: Timestamp) -> Row {
                 header: branch_header(name, branch.standing, base),
             }),
             copy: Some(name.clone()),
+            known: Some(Known::by(&[name])),
         }),
         ..Row::text(left)
     }
@@ -516,13 +624,14 @@ fn lineage_rows(lineage: &Lineage, now: Timestamp) -> Vec<Row> {
 
 fn worktree_row(worktree: &Worktree, home: Option<&Path>, now: Timestamp) -> Row {
     let name = worktree_name(worktree.branch.as_deref());
+    let path = short_path(&worktree.path, home);
     let left = vec![
         if worktree.current {
             Span::new(Role::Current, format!("  ● {name}"))
         } else {
             Span::new(Role::Plain, format!("    {name}"))
         },
-        Span::new(Role::Dim, format!("  {}", short_path(&worktree.path, home))),
+        Span::new(Role::Dim, format!("  {path}")),
     ];
     let (right, open) = match &worktree.state {
         WorktreeState::Ready {
@@ -539,10 +648,7 @@ fn worktree_row(worktree: &Worktree, home: Option<&Path>, now: Timestamp) -> Row
         // git calls both missing: a folder that is gone and one that lost its `.git` file.
         WorktreeState::Missing => (
             vec![Span::new(Role::Error, "missing")],
-            Open::Say(format!(
-                "The folder or its .git file is gone: {}",
-                short_path(&worktree.path, home)
-            )),
+            Open::Say(format!("The folder or its .git file is gone: {path}")),
         ),
         WorktreeState::Failed(message) => (
             vec![Span::new(Role::Error, message)],
@@ -555,6 +661,7 @@ fn worktree_row(worktree: &Worktree, home: Option<&Path>, now: Timestamp) -> Row
             id: RowId::Worktree(worktree.path.clone()),
             open: Some(open),
             copy: Some(worktree.path.to_string_lossy().into_owned()),
+            known: Some(Known::by(&[name, &path])),
         }),
         ..Row::text(left)
     }
@@ -685,6 +792,7 @@ fn file_row(file: &ChangedFile, range: DiffRange) -> Row {
             },
             open: Some(open),
             copy: Some(path.clone()),
+            known: Some(Known::by_path(directory, name)),
         }),
         ..Row::text(left)
     }
@@ -807,6 +915,7 @@ fn line_row(
             },
             open: None,
             copy: Some(format!("{}:{}", path.display(), line.new)),
+            known: None,
         }),
         ..Row::text(line_spans(line, digits, syntax))
     }
