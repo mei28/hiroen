@@ -174,9 +174,8 @@ impl App {
     }
 
     pub fn apply(&mut self, action: Action, now: Now) -> Vec<Effect> {
-        let height = self.height();
+        let (list, height) = self.list_mut();
         let screenful = height.saturating_sub(2).max(1);
-        let list = self.list_mut();
         match action {
             Action::Up => list.up(1, height),
             Action::Down => list.down(1, height),
@@ -365,9 +364,11 @@ impl App {
         self.help.as_ref().unwrap_or(&self.top().list)
     }
 
-    fn list_mut(&mut self) -> &mut List {
+    /// The same, with the number of rows that are on the screen.
+    fn list_mut(&mut self) -> (&mut List, usize) {
+        let height = self.height();
         let top = self.nested.last_mut().unwrap_or(&mut self.overview);
-        self.help.as_mut().unwrap_or(&mut top.list)
+        (self.help.as_mut().unwrap_or(&mut top.list), height)
     }
 
     fn say(&mut self, text: impl AsRef<str>, now: Now) {
@@ -381,9 +382,8 @@ impl App {
         if !self.body.rows().any(|line| line.y == y) {
             return vec![];
         }
-        let height = self.height();
         let row = usize::from(y - self.body.y);
-        let list = self.list_mut();
+        let (list, height) = self.list_mut();
         let index = list.top + row;
         let clicked = list.rows.get(index).and_then(Row::id).cloned();
         if clicked.is_none() {
