@@ -56,6 +56,7 @@ const STANDARD: [(&str, &[Standard]); 3] = [
         &[
             ("copy", Action::Copy, &[KeyCode::Char('y')]),
             ("refresh", Action::Refresh, &[KeyCode::Char('r')]),
+            ("help", Action::Help, &[KeyCode::Char('?')]),
         ],
     ),
 ];
@@ -340,10 +341,37 @@ impl Keys {
         let back = label(Action::Back).or_else(|| label(Action::Leave));
         let quit = label(Action::Quit).unwrap_or_else(|| CONTROL_C.label());
         let leave = label(Action::Leave).unwrap_or_else(|| quit.clone());
+        // The key that opened the list closes it too, so there is always one to name.
+        let from_list = back.clone().or_else(|| label(Action::Help));
         Hints {
             first_page: page(None, leave),
+            list: line(vec![(from_list, "back"), (Some(quit.clone()), "close")]),
             nested: page(back, quit),
         }
+    }
+
+    /// What the list of keys shows.
+    pub fn groups(&self) -> Vec<Group> {
+        let groups = STANDARD.iter().map(|(title, actions)| Group {
+            title,
+            actions: actions
+                .iter()
+                .map(|(name, action, _)| (self.labels(*action), name.replace('_', " ")))
+                .collect(),
+        });
+        groups.collect()
+    }
+
+    /// All keys of an action, Ctrl-C included.
+    fn labels(&self, action: Action) -> String {
+        let bindings = self.0.iter().filter(|binding| binding.action == action);
+        let own = bindings.flat_map(|binding| &binding.keys);
+        let always = (action == Action::Quit).then_some(&CONTROL_C);
+        let labels: Vec<_> = own.chain(always).map(|key| key.label()).collect();
+        if labels.is_empty() {
+            return "no key".to_owned();
+        }
+        labels.join(" ")
     }
 
     /// Both keys that move the selection. `↑↓` needs no space in between, `Ctrl-P Ctrl-N` does.
@@ -368,6 +396,16 @@ pub struct Hints {
     pub first_page: String,
     /// On a page that was opened from another one.
     pub nested: String,
+    /// On the list of keys.
+    pub list: String,
+}
+
+/// Actions that belong together, as the list of keys shows them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub title: &'static str,
+    /// The keys of each action and its name, as text.
+    pub actions: Vec<(String, String)>,
 }
 
 pub fn mouse_action(mouse: &MouseEvent) -> Option<Action> {
@@ -414,6 +452,7 @@ mod tests {
             (KeyCode::Char(' '), Action::PageDown),
             (KeyCode::Char('y'), Action::Copy),
             (KeyCode::Char('r'), Action::Refresh),
+            (KeyCode::Char('?'), Action::Help),
         ] {
             assert_eq!(press(code, KeyModifiers::NONE), Some(expected), "{code:?}");
         }
@@ -429,6 +468,7 @@ mod tests {
         );
         assert_eq!(press(KeyCode::BackTab, shift), Some(Action::PreviousGroup));
         assert_eq!(press(KeyCode::Down, shift), Some(Action::Down));
+        assert_eq!(press(KeyCode::Char('?'), shift), Some(Action::Help));
     }
 
     #[test]
@@ -642,7 +682,7 @@ mod tests {
     #[test]
     fn the_standard_keys_pass_the_check_of_the_file() {
         let bindings = Keys::default().0;
-        assert_eq!(bindings.len(), 14);
+        assert_eq!(bindings.len(), 15);
         for key in bindings.iter().flat_map(|binding| &binding.keys) {
             assert_eq!(key.to_string().parse(), Ok(*key), "{key}");
         }

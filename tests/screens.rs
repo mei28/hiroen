@@ -13,6 +13,7 @@ use hiroen::{
         Effect, LoadId,
     },
     git::GitError,
+    keys::{Key, Keys},
     model::{
         Answer, ChangeKind, Churn, DiffRange, DiffTarget, Head, LineKind, Lineage, Overview, Patch,
         Query, RepoPath, Standing, Syntax, SyntaxSpans, Worktree, WorktreeState,
@@ -994,7 +995,7 @@ fn a_refresh_reloads_only_pages_whose_answer_can_change() {
     }
 }
 
-const EVERY_ACTION: [Action; 16] = [
+const EVERY_ACTION: [Action; 17] = [
     Up,
     Down,
     PageUp,
@@ -1009,12 +1010,13 @@ const EVERY_ACTION: [Action; 16] = [
     Quit,
     Copy,
     Refresh,
+    Help,
     Click { y: 4 },
     Click { y: 90 },
 ];
 
-/// The way from the overview to one page of each kind.
-const EVERY_PAGE: [&[Action]; 12] = [
+/// The way from the overview to one page of each kind, and to the list of keys over one.
+const EVERY_PAGE: [&[Action]; 13] = [
     &[],
     &[Open],
     &[NextGroup, Open],
@@ -1027,6 +1029,7 @@ const EVERY_PAGE: [&[Action]; 12] = [
     &[Last, Open],
     &[Last, Open, Open],
     &[Last, Open, Last, Open],
+    &[Open, Help],
 ];
 
 #[test]
@@ -1068,6 +1071,7 @@ fn keys_that_only_move_or_copy_never_ask_git() {
         NextGroup,
         PreviousGroup,
         Copy,
+        Help,
         Back,
     ];
     for way in EVERY_PAGE {
@@ -1388,6 +1392,298 @@ fn a_page_without_anything_to_select_scrolls() {
     assert!(session.lines()[11].contains("FILES 0"));
     session.press(First);
     assert!(session.lines()[2].contains("cut the needless work"));
+}
+
+/// Actions by their names, each with the keys that the configuration gives it.
+type Changes<'a> = &'a [(&'a str, &'a [&'a str])];
+
+/// A terminal of 80 columns and 24 rows, with these keys in the configuration.
+fn with_keys(changes: Changes) -> Session {
+    let mut keys = Keys::default();
+    for (name, texts) in changes {
+        let own: Vec<Key> = texts.iter().map(|text| text.parse().unwrap()).collect();
+        keys.bind(Keys::action_named(name).unwrap(), &own);
+    }
+    let session = Session::open(World::new(), 80, 24);
+    Session {
+        app: session.app.with_keys(&keys),
+        ..session
+    }
+}
+
+#[test]
+fn the_list_of_keys_shows_the_keys_of_the_configuration() {
+    let mut session = with_keys(&[
+        ("up", &["up", "ctrl+p"]),
+        ("down", &["down", "j", "ctrl+n"]),
+        ("copy", &["alt+w"]),
+        ("close", &["x", "ctrl+g"]),
+    ]);
+    session.press(Help);
+    let lines = session.lines();
+    assert_eq!(lines[3], "    ↑ Ctrl-P          up");
+    assert_eq!(lines[4], "    ↓ j Ctrl-N        down");
+    assert_eq!(lines[16], "    x Ctrl-G Ctrl-C   close");
+    assert_eq!(lines[19], "    Alt-w             copy");
+    assert_eq!(lines[23], "  ← back   x close");
+}
+
+/// `Ctrl-C` closes hiroen whatever the file says.
+#[test]
+fn the_list_of_keys_says_which_action_has_no_key() {
+    let mut session = with_keys(&[
+        ("refresh", &[]),
+        ("close", &[]),
+        ("copy", &["?"]),
+        ("help", &["ctrl+k"]),
+    ]);
+    session.press(Help);
+    let lines = session.lines();
+    assert_eq!(lines[16], "    Ctrl-C           close");
+    assert_eq!(lines[19], "    ?                copy");
+    assert_eq!(lines[20], "    no key           refresh");
+    assert_eq!(lines[21], "    Ctrl-K           help");
+    assert_eq!(lines[23], "  ← back   Ctrl-C close");
+}
+
+/// The key that opened the list always closes it, so there is always one to name.
+#[test]
+fn the_footer_of_the_list_of_keys_names_a_key_that_leads_back() {
+    let cases: [(Changes, &str); 5] = [
+        (&[("back", &["b", "left"])], "  b back   q close"),
+        (&[("back", &[])], "  Esc back   q close"),
+        (
+            &[("back", &[]), ("back_or_close", &[])],
+            "  ? back   q close",
+        ),
+        (
+            &[("back", &[]), ("back_or_close", &[]), ("help", &["ctrl+k"])],
+            "  Ctrl-K back   q close",
+        ),
+        (&[("help", &["q"])], "  ← back   Ctrl-C close"),
+    ];
+    for (changes, footer) in cases {
+        let mut session = with_keys(changes);
+        session.press(Help);
+        assert_eq!(session.lines()[23], footer);
+    }
+}
+
+/// `日` takes two cells of the terminal.
+#[test]
+fn a_wide_key_keeps_the_actions_of_the_list_in_line() {
+    let mut session = with_keys(&[
+        ("open", &["日", "right"]),
+        ("page_down", &["本", "pagedown", "space"]),
+    ]);
+    session.press(Help);
+    let lines = session.lines();
+    assert_eq!(lines[3], "    ↑ k                 up");
+    assert_eq!(lines[6], "    本 PageDown Space   page down");
+    assert_eq!(lines[13], "    日 →                open");
+}
+
+/// It has as many rows as a terminal of this size shows, so there is no percentage.
+#[test]
+fn the_list_of_keys_shows_every_action_and_fits_a_terminal_of_80_by_24() {
+    let mut session = Session::open(World::new(), 80, 24);
+    session.press(Help);
+    assert_screen(
+        session.lines(),
+        screen(
+            80,
+            "
+  dotfiles › KEYS
+───
+  MOVE
+    ↑ k              up
+    ↓ j              down
+    PageUp           page up
+    PageDown Space   page down
+    g                first
+    G                last
+    Tab              next section
+    Shift-Tab        previous section
+
+  OPEN AND CLOSE
+    → l Enter        open
+    ← h              back
+    Esc              back or close
+    q Ctrl-C         close
+
+  OTHER
+    y                copy
+    r                refresh
+    ?                help
+───
+  ← back   q close",
+        ),
+    );
+}
+
+#[test]
+fn the_list_of_keys_opens_on_every_page_and_leads_back_to_the_same_row() {
+    let to_a_page = |way: &&[Action]| way.last() != Some(&Help);
+    for way in EVERY_PAGE.into_iter().filter(to_a_page) {
+        for close in [Help, Back, Leave] {
+            let mut session = Session::open(World::new(), 100, 14);
+            session.press_all(way.iter().copied());
+            session.press_all([Down; 3]);
+            let selected = session.selected();
+            let before = session.lines();
+            session.press(Help);
+            assert_eq!(session.lines()[0], "  dotfiles › KEYS", "from {way:?}");
+            session.press_all([Down, Last]);
+            assert_eq!(session.press(close), [], "{close:?} from {way:?}");
+            assert_eq!(session.selected(), selected, "{close:?} from {way:?}");
+            assert_screen(session.lines(), before);
+        }
+    }
+}
+
+/// A click on the row that is selected below the list would open it.
+#[test]
+fn nothing_can_be_opened_copied_or_clicked_on_the_list_of_keys() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Down; 2]);
+    let before = session.lines();
+    session.press(Help);
+    let list = session.lines();
+    session.hold = true;
+    for action in [Open, Copy, Click { y: 5 }, Click { y: 7 }] {
+        assert_eq!(session.press(action), [], "{action:?}");
+        assert!(session.held.is_empty(), "{action:?} asked git");
+        assert_screen(session.lines(), list.clone());
+    }
+    session.press(Back);
+    assert_screen(session.lines(), before);
+}
+
+#[test]
+fn the_list_of_keys_scrolls_in_a_small_window_and_opens_at_its_top_again() {
+    let mut session = Session::open(World::new(), 80, 10);
+    session.press(Help);
+    let top = session.lines();
+    assert_eq!(top[2], "  MOVE");
+    assert!(top[9].ends_with("30%"), "6 of 20 rows: {top:#?}");
+    for (action, first) in [
+        (Down, "    ↑ k              up"),
+        (Down, "    ↓ j              down"),
+        (Up, "    ↑ k              up"),
+        (PageDown, "    g                first"),
+        (PageUp, "    ↑ k              up"),
+        (Last, "    q Ctrl-C         close"),
+        (Down, "    q Ctrl-C         close"),
+        (First, "  MOVE"),
+        (Up, "  MOVE"),
+        (Last, "    q Ctrl-C         close"),
+    ] {
+        session.press(action);
+        assert_eq!(session.lines()[2], first, "after {action:?}");
+    }
+    let end = session.lines();
+    assert_eq!(end[7], "    ?                help");
+    assert!(
+        end[9].starts_with("  ← back   q close") && end[9].ends_with("100%"),
+        "{end:#?}"
+    );
+    session.press_all([Back, Help]);
+    assert_screen(session.lines(), top);
+}
+
+#[test]
+fn a_new_window_size_keeps_the_list_of_keys_and_the_row_below_it_in_sight() {
+    let mut session = Session::open(World::new(), 80, 10);
+    session.press_all([Down; 9]);
+    let selected = session.selected();
+    session.press_all([Help, Last]);
+    session.resize(80, 14);
+    let lines = session.lines();
+    assert_eq!(lines[2], "  OPEN AND CLOSE", "no empty rows: {lines:#?}");
+    assert_eq!(lines[11], "    ?                help");
+    session.resize(80, 5);
+    session.press(Back);
+    assert_eq!(session.selected(), selected);
+}
+
+#[test]
+fn a_refresh_reads_the_page_below_the_list_of_keys_too() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Last, Open, Help]);
+    let list = session.lines();
+    session.world.elsewhere = vec![file("src/new.rs", ChangeKind::Modified, 1, 0)];
+    session.refresh();
+    assert_screen(session.lines(), list);
+    session.press(Back);
+    assert!(session.selected().starts_with("M  src/new.rs"));
+}
+
+#[test]
+fn a_page_below_the_list_of_keys_gets_its_answer() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.hold = true;
+    session.press_all([Open, Help]);
+    session.elapsed = Duration::from_millis(60);
+    let list = session.lines();
+    assert_eq!(list[0], "  dotfiles › KEYS");
+    session.answer_held();
+    assert_screen(session.lines(), list);
+    session.press(Back);
+    let lines = session.lines();
+    assert!(lines[0].starts_with("  dotfiles › .config/nix/pkgs/rex-explorer-float.patch"));
+    assert!(lines[2].starts_with("    @@ 9"), "{lines:#?}");
+}
+
+#[test]
+fn left_leads_from_the_list_of_keys_over_a_loading_page_to_the_row_it_came_from() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Down; 2]);
+    let overview = session.lines();
+    session.hold = true;
+    session.press_all([Open, Help]);
+    let load = session.held[0].0;
+    session.elapsed = Duration::from_millis(60);
+    session.press(Back);
+    assert_eq!(session.lines()[2], "    Loading…");
+    assert!(session.app.wants(load));
+    session.press(Back);
+    assert!(!session.app.wants(load));
+    assert_screen(session.lines(), overview.clone());
+    session.answer_held();
+    assert_screen(session.lines(), overview);
+}
+
+#[test]
+fn the_list_of_keys_opens_before_the_overview_is_there() {
+    let mut session = Session::closed(World::new(), 100, 34);
+    session.hold = true;
+    session.refresh();
+    session.press(Help);
+    assert_eq!(session.lines()[2], "  MOVE");
+    session.press(Back);
+    assert_eq!(session.lines()[2], "");
+    session.answer_held();
+    assert_eq!(session.lines()[2], "  CHANGES 6");
+    assert!(session.selected().contains("rex-explorer-float.patch"));
+}
+
+/// What was said about the page is over. What happens on the list is said there, as anywhere else.
+#[test]
+fn a_message_from_before_does_not_cover_the_footer_of_the_list_of_keys() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Copy, Help]);
+    assert_eq!(session.lines()[33], "  ← back   q close");
+    session.press(Refresh);
+    assert_eq!(session.lines()[33], "  Refreshed");
+    session.elapsed = Duration::from_millis(1800);
+    assert_eq!(session.lines()[33], "  ← back   q close");
+}
+
+#[test]
+fn close_ends_hiroen_from_the_list_of_keys_too() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Open, Help]);
+    assert_eq!(session.press(Quit), [Effect::Quit]);
 }
 
 fn load_of(effects: &[Effect]) -> LoadId {
