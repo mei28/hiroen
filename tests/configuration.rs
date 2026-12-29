@@ -12,7 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hiroen::config::{self, Config};
+use hiroen::{
+    config::{self, Config},
+    keys::Keys,
+};
 use pty::{Terminal, key};
 use support::Fixture;
 use tempfile::TempDir;
@@ -64,6 +67,7 @@ fn wait_for_selected(terminal: &mut Terminal, row: &str) {
     });
 }
 
+const CONTROL_K: &str = "\x0b";
 const CONTROL_N: &str = "\x0e";
 const CONTROL_P: &str = "\x10";
 const CONTROL_C: &str = "\x03";
@@ -125,12 +129,10 @@ back = ["ctrl+b"]
     );
     let repository = repository();
     let mut terminal = settings.open(&repository.root());
-    terminal.wait_for("  Ctrl-P Ctrl-N select   → open   Tab next section   y copy   Esc close");
+    terminal.wait_for("  Ctrl-P Ctrl-N select   → open   ? keys   y copy   Esc close");
     wait_for_selected(&mut terminal, "a.txt");
     terminal.press(key::RIGHT);
-    terminal.wait_for(
-        "  Ctrl-P Ctrl-N select   → open   Ctrl-B back   Tab next section   y copy   q close",
-    );
+    terminal.wait_for("  Ctrl-P Ctrl-N select   → open   Ctrl-B back   ? keys   y copy   q close");
 }
 
 /// What `y` copies tells which row is selected once all keys before it are done.
@@ -160,6 +162,58 @@ fn control_c_closes_hiroen_when_no_other_key_does() {
     wait_for_selected(&mut terminal, "b.txt");
     terminal.press(CONTROL_C);
     assert!(terminal.wait_for_exit().success());
+}
+
+/// Copying and reading again tell that `?`, pressed before them, has done nothing.
+#[test]
+fn the_list_of_keys_has_the_keys_of_the_file_and_opens_with_its_own() {
+    let settings = Settings::new(
+        r#"
+[keys]
+down = ["ctrl+n", "down"]
+first = []
+help = ["ctrl+k"]
+"#,
+    );
+    let repository = repository();
+    let mut terminal = settings.open(&repository.root());
+    terminal.wait_for("→ open   Ctrl-K keys   y copy");
+    wait_for_selected(&mut terminal, "a.txt");
+    terminal.press(CONTROL_N);
+    terminal.press("?");
+    terminal.press("y");
+    terminal.wait_for("Copied b.txt");
+
+    terminal.press(CONTROL_K);
+    terminal.wait_for("› KEYS");
+    let list = terminal.text();
+    for row in [
+        "    Ctrl-N ↓         down",
+        "    no key           first",
+        "    Ctrl-K           help",
+        "  ← back   q close",
+    ] {
+        let mut lines = list.lines().map(str::trim_end);
+        assert!(lines.any(|line| line == row), "{row}\n{list}");
+    }
+    terminal.press("?");
+    terminal.press("r");
+    terminal.wait_for("Refreshed");
+    assert!(terminal.text().contains("› KEYS"), "{}", terminal.text());
+    terminal.press(CONTROL_K);
+    wait_for_selected(&mut terminal, "b.txt");
+}
+
+#[test]
+fn without_a_key_the_list_of_keys_does_not_open() {
+    let settings = Settings::new("[keys]\nhelp = []\n");
+    let repository = repository();
+    let mut terminal = settings.open(&repository.root());
+    terminal.wait_for("→ open   y copy");
+    wait_for_selected(&mut terminal, "a.txt");
+    terminal.press("?");
+    terminal.press("y");
+    terminal.wait_for("Copied a.txt");
 }
 
 /// A color for both backgrounds, an RGB color, and one color for each.
@@ -350,7 +404,7 @@ const MISTAKES: &[(&[u8], usize, &str)] = &[
         b"[keys]\ndown = []\nopne = [\"o\"]\n",
         3,
         "hiroen has no action \"opne\", only up, down, page_up, page_down, first, last, next_section, \
-         previous_section, open, back, back_or_close, close, copy, refresh",
+         previous_section, open, back, back_or_close, close, copy, refresh, help",
     ),
     (
         b"keys = [\"j\"]\n",
@@ -669,7 +723,7 @@ fn ends_with_only(settings: &Settings, message: &str) {
     terminal.wait_for_exit();
 }
 
-const ACTIONS: [&str; 14] = [
+const ACTIONS: [&str; 15] = [
     "up",
     "down",
     "page_up",
@@ -684,6 +738,7 @@ const ACTIONS: [&str; 14] = [
     "close",
     "copy",
     "refresh",
+    "help",
 ];
 
 const TEXTS: [&str; 23] = [
@@ -742,6 +797,34 @@ fn the_readme_shows_the_standard_keys_of_every_action() {
     let block = whole.next().expect("a block with all actions");
     let standard = config::read(&Settings::new(block).path());
     assert_eq!(standard, Ok(Config::default()));
+}
+
+/// A row can be about several actions, and then it has all keys of each.
+#[test]
+fn the_table_of_keys_in_the_readme_has_the_standard_keys_and_no_others() {
+    let readme = include_str!("../README.md");
+    let (_, section) = readme.split_once("\n## Keys\n").expect("the section");
+    let lines = section.lines().skip_while(|line| !line.starts_with("|---"));
+    let lines = lines.skip(1).take_while(|line| line.starts_with('|'));
+    let rows: Vec<Vec<&str>> = lines
+        .map(|line| {
+            let keys = line.split('|').nth(1).expect("the first column");
+            keys.split('`').skip(1).step_by(2).collect()
+        })
+        .collect();
+
+    let groups = Keys::default().groups();
+    let mut standard = vec![];
+    for (keys, action) in groups.iter().flat_map(|group| &group.actions) {
+        let keys: Vec<&str> = keys.split(' ').collect();
+        let has_all = |row: &Vec<&str>| keys.iter().all(|key| row.contains(key));
+        assert!(rows.iter().any(has_all), "{keys:?} of {action}");
+        standard.extend(keys);
+    }
+    let mut table = rows.concat();
+    table.sort_unstable();
+    standard.sort_unstable();
+    assert_eq!(table, standard);
 }
 
 /// That their values are the standard ones is what the test above says about the same block.

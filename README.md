@@ -42,6 +42,7 @@ These are the standard keys. The [configuration](#configuration) can change them
 | `g`, `G` | First, last row |
 | `y` | Copy the path of a file or worktree, `path:line` in a diff, the full SHA of a commit, or the name of a branch |
 | `r` | Read again now |
+| `?` | Show every key that works now. `?` again leads back, and so do `←` and `Esc` |
 | `Esc` | Back, or close on the first screen |
 | `q`, `Ctrl-C` | Close |
 
@@ -151,7 +152,8 @@ hiroen: /home/you/.config/hiroen/config.toml:2: "ctrl+j" and "enter" are the sam
 An action in the file has the keys of its line and no others, so repeat the standard keys that you want to
 keep. An action that is not in the file keeps its standard keys, except those that the file gives to
 another action. An empty list, as in `refresh = []`, leaves an action without a key. The hints at the
-bottom of the screen show the first key of each action.
+bottom of the screen show the first key of an action. The list that `?` opens shows all keys of every
+action, and `no key` where there is none.
 
 A key is one character, or one of `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`,
 `backspace`, `pageup` and `pagedown`. `ctrl+`, `alt+` and `shift+` can stand in front of it. For what
@@ -212,6 +214,7 @@ back_or_close = ["esc"]             # closes hiroen on the first screen
 close = ["q"]
 copy = ["y"]
 refresh = ["r"]
+help = ["?"]                        # every key that works now
 
 [colors]
 dim = "bright_black"                # counts, folders, ages, the hints at the bottom

@@ -286,8 +286,8 @@ fn read_tree(directory: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
     }
 }
 
-/// Every key hiroen knows except the ones that open, go back or leave. The last ones select the
-/// first row and copy it.
+/// Every key hiroen knows except the ones that open, go back or leave, `?` included. The last ones
+/// select the first row and copy it.
 const KEYS_THAT_STAY: [&str; 13] = [
     key::DOWN,
     key::DOWN,
@@ -315,6 +315,22 @@ fn press_all(terminal: &mut Terminal) {
     terminal.wait_for("Copied");
     terminal.press("r");
     terminal.wait_for("Refreshed");
+    visit_the_list_of_keys(terminal, "?");
+}
+
+/// Presses the keys that move, copy or open, which find nothing to select on the list, and leaves it
+/// with `back`. The same row of the page has to be selected then.
+fn visit_the_list_of_keys(terminal: &mut Terminal, back: &str) {
+    let selected = terminal.selected();
+    terminal.press("?");
+    terminal.wait_for("› KEYS");
+    for key in KEYS_THAT_STAY.into_iter().chain([key::RIGHT, "l", "\r"]) {
+        terminal.press(key);
+    }
+    terminal.press(back);
+    // The list has no selected row, so this one is on the page again.
+    terminal.wait_until("a selected row", |page| page.contains('▎'));
+    assert_eq!(terminal.selected(), selected);
 }
 
 /// Moves to the first row that contains `text`. The whole page has to be on the screen.
@@ -345,6 +361,14 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
 
     let mut terminal = fixture.open();
     press_all(&mut terminal);
+
+    // The only key that asks git on the list of keys too.
+    terminal.press("?");
+    terminal.wait_for("› KEYS");
+    terminal.press("r");
+    terminal.wait_for("Refreshed");
+    terminal.press("?");
+    terminal.wait_for("WORKTREES");
 
     // Changes: a tracked file, a staged one and a new one.
     for (row, shown) in [
@@ -520,6 +544,8 @@ fn a_key_starts_git_only_to_open_a_page() {
     }
     terminal.press("g");
     terminal.settle(Duration::from_millis(300));
+    visit_the_list_of_keys(&mut terminal, "?");
+    terminal.settle(Duration::from_millis(100));
     assert_eq!(fixture.started()[before..], [] as [String; 0]);
 
     terminal.press(key::RIGHT);
@@ -555,6 +581,31 @@ fn left_returns_to_the_row_that_was_opened() {
         terminal.press(key::LEFT);
         terminal.wait_for("WORKTREES");
         assert_eq!(terminal.selected(), selected);
+    }
+}
+
+#[test]
+fn the_list_of_keys_leads_back_to_the_same_row_of_every_page() {
+    let fixture = Fixture::new();
+    let mut terminal = fixture.open();
+    for (row, inside, lower) in [
+        ("lib.rs", "@@", "let step = 61"),
+        ("feat: step 58", "FILES", "src/lib.rs"),
+        ("side-work  docs", "COMMITS ONLY HERE", "side.md"),
+        ("/other-tree", "CHANGED SINCE MAIN", "窓.txt"),
+    ] {
+        select(&mut terminal, row);
+        for back in ["?", key::LEFT, key::ESCAPE] {
+            visit_the_list_of_keys(&mut terminal, back);
+        }
+        terminal.press(key::RIGHT);
+        terminal.wait_for(inside);
+        select(&mut terminal, lower);
+        for back in ["?", key::LEFT, key::ESCAPE] {
+            visit_the_list_of_keys(&mut terminal, back);
+        }
+        terminal.press(key::LEFT);
+        terminal.wait_for("WORKTREES");
     }
 }
 

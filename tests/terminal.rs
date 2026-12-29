@@ -354,7 +354,7 @@ fn a_new_window_size_is_used_at_once() {
         lines
             .lines()
             .nth(11)
-            .is_some_and(|line| line.contains("Tab next section"))
+            .is_some_and(|line| line.contains("? keys"))
     });
     terminal.send(b"q");
     terminal.end().unwrap();

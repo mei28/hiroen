@@ -7,6 +7,7 @@ use std::{
 
 use crate::{
     git::GitError,
+    keys::Group,
     model::{
         Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail, DiffRange,
         DiffTarget, Divergence, Head, LineKind, Lineage, Overview, Patch, PatchLine, Query,
@@ -166,6 +167,28 @@ impl Row {
 
 pub fn loading() -> Vec<Row> {
     vec![message(Role::Dim, "Loading…")]
+}
+
+/// Every action beside its keys, in columns that are the same for all groups.
+pub fn keys(groups: &[Group]) -> Page {
+    let actions = groups.iter().flat_map(|group| &group.actions);
+    let widest = actions.map(|(keys, _)| text::width(keys)).max();
+    let widest = widest.unwrap_or(0);
+    let mut rows = vec![];
+    for group in groups {
+        if !rows.is_empty() {
+            rows.push(Row::blank());
+        }
+        rows.push(Row::heading(group.title, None));
+        rows.extend(group.actions.iter().map(|(keys, action)| {
+            let padding = " ".repeat(widest - text::width(keys));
+            message(Role::Plain, &format!("{keys}{padding}   {action}"))
+        }));
+    }
+    Page {
+        header: header("KEYS", vec![]),
+        rows,
+    }
 }
 
 pub fn failure(error: &GitError) -> Vec<Row> {

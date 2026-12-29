@@ -1,4 +1,4 @@
-//! Draws the top page.
+//! Draws the top page, or the list of keys over it.
 
 use std::slice;
 

@@ -12,36 +12,58 @@ use crate::{
     terminal::input::{self, Input, Parser},
 };
 
-/// The actions by their names in the configuration, each with the keys it has without one. None of
-/// these keys needs a modifier.
-const STANDARD: [(&str, Action, &[KeyCode]); 14] = [
-    ("up", Action::Up, &[KeyCode::Up, KeyCode::Char('k')]),
-    ("down", Action::Down, &[KeyCode::Down, KeyCode::Char('j')]),
-    ("page_up", Action::PageUp, &[KeyCode::PageUp]),
+/// An action by its name in the configuration, with the keys it has without one.
+type Standard = (&'static str, Action, &'static [KeyCode]);
+
+/// All actions, in groups with a title. None of these keys needs a modifier.
+const STANDARD: [(&str, &[Standard]); 3] = [
     (
-        "page_down",
-        Action::PageDown,
-        &[KeyCode::PageDown, KeyCode::Char(' ')],
+        "MOVE",
+        &[
+            ("up", Action::Up, &[KeyCode::Up, KeyCode::Char('k')]),
+            ("down", Action::Down, &[KeyCode::Down, KeyCode::Char('j')]),
+            ("page_up", Action::PageUp, &[KeyCode::PageUp]),
+            (
+                "page_down",
+                Action::PageDown,
+                &[KeyCode::PageDown, KeyCode::Char(' ')],
+            ),
+            ("first", Action::First, &[KeyCode::Char('g')]),
+            ("last", Action::Last, &[KeyCode::Char('G')]),
+            ("next_section", Action::NextGroup, &[KeyCode::Tab]),
+            (
+                "previous_section",
+                Action::PreviousGroup,
+                &[KeyCode::BackTab],
+            ),
+        ],
     ),
-    ("first", Action::First, &[KeyCode::Char('g')]),
-    ("last", Action::Last, &[KeyCode::Char('G')]),
-    ("next_section", Action::NextGroup, &[KeyCode::Tab]),
     (
-        "previous_section",
-        Action::PreviousGroup,
-        &[KeyCode::BackTab],
+        "OPEN AND CLOSE",
+        &[
+            (
+                "open",
+                Action::Open,
+                &[KeyCode::Right, KeyCode::Char('l'), KeyCode::Enter],
+            ),
+            ("back", Action::Back, &[KeyCode::Left, KeyCode::Char('h')]),
+            ("back_or_close", Action::Leave, &[KeyCode::Esc]),
+            ("close", Action::Quit, &[KeyCode::Char('q')]),
+        ],
     ),
     (
-        "open",
-        Action::Open,
-        &[KeyCode::Right, KeyCode::Char('l'), KeyCode::Enter],
+        "OTHER",
+        &[
+            ("copy", Action::Copy, &[KeyCode::Char('y')]),
+            ("refresh", Action::Refresh, &[KeyCode::Char('r')]),
+            ("help", Action::Help, &[KeyCode::Char('?')]),
+        ],
     ),
-    ("back", Action::Back, &[KeyCode::Left, KeyCode::Char('h')]),
-    ("back_or_close", Action::Leave, &[KeyCode::Esc]),
-    ("close", Action::Quit, &[KeyCode::Char('q')]),
-    ("copy", Action::Copy, &[KeyCode::Char('y')]),
-    ("refresh", Action::Refresh, &[KeyCode::Char('r')]),
 ];
+
+fn standard() -> impl Iterator<Item = &'static Standard> {
+    STANDARD.iter().flat_map(|(_, actions)| *actions)
+}
 
 /// Closes hiroen whatever the other keys do, so that there is always a way out.
 const CONTROL_C: Key = Key {
@@ -244,7 +266,7 @@ impl Default for Keys {
             modifiers: KeyModifiers::NONE,
             code: *code,
         };
-        let bindings = STANDARD.iter().map(|(_, action, codes)| Binding {
+        let bindings = standard().map(|(_, action, codes)| Binding {
             action: *action,
             keys: codes.iter().map(plain).collect(),
         });
@@ -255,13 +277,12 @@ impl Default for Keys {
 impl Keys {
     /// The names of the actions in the configuration.
     pub fn action_names() -> impl Iterator<Item = &'static str> {
-        STANDARD.iter().map(|(name, ..)| *name)
+        standard().map(|(name, ..)| *name)
     }
 
     /// The action with this name in the configuration.
     pub fn action_named(name: &str) -> Option<Action> {
-        let mut actions = STANDARD.iter();
-        let (_, action, _) = actions.find(|(known, ..)| *known == name)?;
+        let (_, action, _) = standard().find(|(known, ..)| *known == name)?;
         Some(*action)
     }
 
@@ -301,27 +322,56 @@ impl Keys {
     /// What the footer explains, each with the first key of its action. What has no key is left out.
     pub fn hints(&self) -> Hints {
         let label = |action| self.first(action).map(Key::label);
-        let page = |back: Option<String>, close: String| {
-            let hints = [
-                (self.select_label(), "select"),
-                (label(Action::Open), "open"),
-                (back, "back"),
-                (label(Action::NextGroup), "next section"),
-                (label(Action::Copy), "copy"),
-                (Some(close), "close"),
-            ];
+        let line = |hints: Vec<(Option<String>, &str)>| {
             let hints = hints
                 .into_iter()
                 .filter_map(|(key, what)| Some(format!("{} {what}", key?)));
             hints.collect::<Vec<_>>().join("   ")
         };
+        let page = |back: Option<String>, close: String| {
+            line(vec![
+                (self.select_label(), "select"),
+                (label(Action::Open), "open"),
+                (back, "back"),
+                (label(Action::Help), "keys"),
+                (label(Action::Copy), "copy"),
+                (Some(close), "close"),
+            ])
+        };
         let back = label(Action::Back).or_else(|| label(Action::Leave));
         let quit = label(Action::Quit).unwrap_or_else(|| CONTROL_C.label());
         let leave = label(Action::Leave).unwrap_or_else(|| quit.clone());
+        // The key that opened the list closes it too, so there is always one to name.
+        let from_list = back.clone().or_else(|| label(Action::Help));
         Hints {
             first_page: page(None, leave),
+            list: line(vec![(from_list, "back"), (Some(quit.clone()), "close")]),
             nested: page(back, quit),
         }
+    }
+
+    /// What the list of keys shows.
+    pub fn groups(&self) -> Vec<Group> {
+        let groups = STANDARD.iter().map(|(title, actions)| Group {
+            title,
+            actions: actions
+                .iter()
+                .map(|(name, action, _)| (self.labels(*action), name.replace('_', " ")))
+                .collect(),
+        });
+        groups.collect()
+    }
+
+    /// All keys of an action, Ctrl-C included.
+    fn labels(&self, action: Action) -> String {
+        let bindings = self.0.iter().filter(|binding| binding.action == action);
+        let own = bindings.flat_map(|binding| &binding.keys);
+        let always = (action == Action::Quit).then_some(&CONTROL_C);
+        let labels: Vec<_> = own.chain(always).map(|key| key.label()).collect();
+        if labels.is_empty() {
+            return "no key".to_owned();
+        }
+        labels.join(" ")
     }
 
     /// Both keys that move the selection. `↑↓` needs no space in between, `Ctrl-P Ctrl-N` does.
@@ -346,6 +396,16 @@ pub struct Hints {
     pub first_page: String,
     /// On a page that was opened from another one.
     pub nested: String,
+    /// On the list of keys.
+    pub list: String,
+}
+
+/// Actions that belong together, as the list of keys shows them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub title: &'static str,
+    /// The keys of each action and its name, as text.
+    pub actions: Vec<(String, String)>,
 }
 
 pub fn mouse_action(mouse: &MouseEvent) -> Option<Action> {
@@ -392,6 +452,7 @@ mod tests {
             (KeyCode::Char(' '), Action::PageDown),
             (KeyCode::Char('y'), Action::Copy),
             (KeyCode::Char('r'), Action::Refresh),
+            (KeyCode::Char('?'), Action::Help),
         ] {
             assert_eq!(press(code, KeyModifiers::NONE), Some(expected), "{code:?}");
         }
@@ -407,6 +468,7 @@ mod tests {
         );
         assert_eq!(press(KeyCode::BackTab, shift), Some(Action::PreviousGroup));
         assert_eq!(press(KeyCode::Down, shift), Some(Action::Down));
+        assert_eq!(press(KeyCode::Char('?'), shift), Some(Action::Help));
     }
 
     #[test]
@@ -620,7 +682,7 @@ mod tests {
     #[test]
     fn the_standard_keys_pass_the_check_of_the_file() {
         let bindings = Keys::default().0;
-        assert_eq!(bindings.len(), 14);
+        assert_eq!(bindings.len(), 15);
         for key in bindings.iter().flat_map(|binding| &binding.keys) {
             assert_eq!(key.to_string().parse(), Ok(*key), "{key}");
         }
@@ -668,7 +730,7 @@ mod tests {
 
     #[test]
     fn the_footer_shows_the_first_key_of_each_action() {
-        let rest = "   → open   Tab next section   y copy   Esc close";
+        let rest = "   → open   ? keys   y copy   Esc close";
         for (up, down, select) in [
             (
                 &["ctrl+p", "up"][..],
@@ -691,20 +753,17 @@ mod tests {
         assert_eq!(
             standard,
             [
-                "↑↓ select   → open   Tab next section   y copy   Esc close",
-                "↑↓ select   → open   ← back   Tab next section   y copy   q close",
+                "↑↓ select   → open   ? keys   y copy   Esc close",
+                "↑↓ select   → open   ← back   ? keys   y copy   q close",
             ]
         );
         assert_eq!(
             footer(&[("up", &[]), ("down", &[]), ("open", &[]), ("copy", &[])]),
-            [
-                "Tab next section   Esc close",
-                "← back   Tab next section   q close",
-            ]
+            ["? keys   Esc close", "← back   ? keys   q close"]
         );
         // The key that also closes goes back too.
         assert_eq!(
-            footer(&[("back", &[]), ("next_section", &[])]),
+            footer(&[("back", &[]), ("help", &[])]),
             [
                 "↑↓ select   → open   y copy   Esc close",
                 "↑↓ select   → open   Esc back   y copy   q close",
@@ -713,13 +772,42 @@ mod tests {
         assert_eq!(
             footer(&[("back_or_close", &[]), ("close", &["x"])]),
             [
-                "↑↓ select   → open   Tab next section   y copy   x close",
-                "↑↓ select   → open   ← back   Tab next section   y copy   x close",
+                "↑↓ select   → open   ? keys   y copy   x close",
+                "↑↓ select   → open   ← back   ? keys   y copy   x close",
             ]
         );
         assert_eq!(
             footer(&[("back", &[]), ("back_or_close", &[]), ("close", &[])]),
-            ["↑↓ select   → open   Tab next section   y copy   Ctrl-C close"; 2]
+            ["↑↓ select   → open   ? keys   y copy   Ctrl-C close"; 2]
+        );
+    }
+
+    #[test]
+    fn the_footer_names_the_key_that_the_list_of_keys_has() {
+        for (help, hint) in [("ctrl+k", "Ctrl-K keys"), ("tab", "Tab keys")] {
+            assert_eq!(
+                footer(&[("help", &[help, "?"])]),
+                [
+                    format!("↑↓ select   → open   {hint}   y copy   Esc close"),
+                    format!("↑↓ select   → open   ← back   {hint}   y copy   q close"),
+                ]
+            );
+        }
+        // Another action has its only key now.
+        assert_eq!(
+            footer(&[("copy", &["?"])]),
+            [
+                "↑↓ select   → open   ? copy   Esc close",
+                "↑↓ select   → open   ← back   ? copy   q close",
+            ]
+        );
+        // It has taken the only key of `close`.
+        assert_eq!(
+            footer(&[("help", &["q"])]),
+            [
+                "↑↓ select   → open   q keys   y copy   Esc close",
+                "↑↓ select   → open   ← back   q keys   y copy   Ctrl-C close",
+            ]
         );
     }
 

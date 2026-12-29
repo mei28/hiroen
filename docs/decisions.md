@@ -1,8 +1,8 @@
 # Implementation decisions
 
-The contracts for the first version, the worktree page and the configuration file left some choices to
-the implementation. This file records each one, its reason, and the measurement behind it where there is
-one.
+The contracts for the first version, the worktree page, the configuration file and the list of keys left
+some choices to the implementation. This file records each one, its reason, and the measurement behind it
+where there is one.
 
 All measurements were taken on a MacBook Air (Apple M2, 8 cores, 24 GB), macOS 27.3, git 2.56.1, on
 2026-12-26 unless a section gives another date. "dotfiles" has 473 files, 1335 commits and 5 branches. "ketcher" has 20,677 files and
@@ -184,9 +184,9 @@ the worktree, and git fails instead. This has two costs:
   table itself, so it decides which mistake comes first and what the message says. This adds five crates:
   `toml`, `toml_parser`, `toml_datetime`, `serde_spanned` and `winnow`.
 - `run`, `App::new`, `Theme::new` and `Repository::discover` mean the standard configuration. `run_with`,
-  `App::with_hints`, `Theme::with_colors` and `Repository::with_recent_commits` take another one. The tests
-  from before the file call the first four. They pass unchanged, which shows that hiroen without a file is
-  what it was.
+  `App::with_keys`, `Theme::with_colors` and `Repository::with_recent_commits` take another one. The tests
+  from before the file call the first four. They passed unchanged when the file came, which showed that
+  hiroen without a file was what it had been.
 - The first mistake in the file is the one that is told. `[colors.dark]` can be far below `[colors]`, so
   hiroen checks all sections and then takes the mistake that is highest up.
 
@@ -225,9 +225,27 @@ the worktree, and git fails instead. This has two costs:
   standard.
 - `interval` ends at an hour. The limit catches a number that was meant as milliseconds, such as 5000.
 
+## The list of keys
+
+- The list that `?` opens lies over the pages and is not one of them. The pages load and refresh below it
+  as if it were not open. A page that was loading has its rows when the list closes, and a refresh reads
+  the page below the list too. As a page of its own, the list would have needed a case in each place that
+  asks git.
+- Nothing on the list can be selected, so there is nothing to open, to copy or to click.
+- The text of an action is its name in the configuration file with spaces. A person who wants to change a
+  key reads there what to write, and no second table of texts can fall behind the first.
+- `Ctrl-C` always stands beside `close`, because no file can take it away. Any other action without a key
+  says `no key`.
+- `Esc` closes the list on the first screen too, where it otherwise closes hiroen.
+- The list has 20 rows, as many as a terminal of 24 lines shows of a page. In a smaller one it scrolls.
+- `? keys` took the place of `Tab next section` in the footer. With both, the standard hints of an opened
+  page take 74 columns. A terminal of 80 columns has 70 for them beside `100%`, so the end of `q close`
+  would be cut. `Tab` is in the list.
+
 ## Where hiroen differs from the HTML mock
 
 - The hints and messages are in English, like the headings. In the mock they were Japanese.
+- The hints name the list of keys and not `Tab`. The mock has no such list.
 - The base branch opens its history, as `main` does in the mock. Any other branch opens its own page,
   the checked-out one too. In the mock the checked-out branch was always `main`.
 - `↑` at the first row scrolls to the text above it. In the mock the start of a long commit message

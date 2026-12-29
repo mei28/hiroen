@@ -44,6 +44,8 @@ pub enum Action {
     Quit,
     Copy,
     Refresh,
+    /// Opens the list of keys over the page, or closes it.
+    Help,
     /// A click on a row of the screen.
     Click {
         y: u16,
@@ -98,10 +100,14 @@ pub struct App {
     repository: String,
     home: Option<PathBuf>,
     hints: Hints,
+    /// What the list of keys shows.
+    keys: rows::Page,
     body: Rect,
     overview: Page,
     /// The pages opened from the overview, the top one last.
     nested: Vec<Page>,
+    /// The list of keys while it is open. It lies over the pages, which load and refresh below it.
+    help: Option<List>,
     last_load: u64,
     refresh: Option<Refresh>,
     /// Asked for while a refresh was running, whose answers may be older than the request.
@@ -124,15 +130,18 @@ struct Toast {
 }
 
 impl App {
-    /// `body` is the part of the screen that holds the rows. The footer explains the standard keys.
+    /// `body` is the part of the screen that holds the rows. The keys on it are the standard ones.
     pub fn new(repository: &str, home: Option<PathBuf>, body: Rect, now: Now) -> Self {
+        let keys = Keys::default();
         Self {
             repository: repository.to_owned(),
             home,
-            hints: Keys::default().hints(),
+            hints: keys.hints(),
+            keys: rows::keys(&keys.groups()),
             body,
             overview: Page::new(Query::Overview, vec![], now),
             nested: vec![],
+            help: None,
             last_load: 0,
             refresh: None,
             refresh_again: false,
@@ -141,8 +150,13 @@ impl App {
         }
     }
 
-    pub fn with_hints(self, hints: Hints) -> Self {
-        Self { hints, ..self }
+    /// Shows these keys in the footer and in the list of keys.
+    pub fn with_keys(self, keys: &Keys) -> Self {
+        Self {
+            hints: keys.hints(),
+            keys: rows::keys(&keys.groups()),
+            ..self
+        }
     }
 
     pub fn resize(&mut self, body: Rect) {
@@ -154,12 +168,15 @@ impl App {
         for page in self.pages_mut() {
             page.list.settle(height);
         }
+        if let Some(list) = &mut self.help {
+            list.settle(height);
+        }
     }
 
     pub fn apply(&mut self, action: Action, now: Now) -> Vec<Effect> {
         let height = self.height();
         let screenful = height.saturating_sub(2).max(1);
-        let list = &mut self.top_mut().list;
+        let list = self.list_mut();
         match action {
             Action::Up => list.up(1, height),
             Action::Down => list.down(1, height),
@@ -172,6 +189,7 @@ impl App {
             Action::Click { y } => return self.click(y, now),
             Action::Open => return self.open(now),
             Action::Copy => return self.copy(now),
+            Action::Help | Action::Back | Action::Leave if self.help.is_some() => self.help = None,
             Action::Back => {
                 self.nested.pop();
             }
@@ -183,6 +201,10 @@ impl App {
             Action::Quit => return vec![Effect::Quit],
             Action::Refresh if self.refresh.is_some() => self.refresh_again = true,
             Action::Refresh => return self.start_refresh(true),
+            Action::Help => {
+                self.toast = None;
+                self.help = Some(List::new(self.keys.rows.clone()));
+            }
         }
         vec![]
     }
@@ -290,6 +312,18 @@ impl App {
         let toast = self.toast.as_ref();
         let toast = toast.filter(|toast| now.instant < toast.until);
         let message = toast.map(|toast| &toast.text).or(self.error.as_ref());
+        let footer = |hints| message.map_or(Footer::Hints(hints), Footer::Message);
+        if let Some(list) = &self.help {
+            return View {
+                repository: &self.repository,
+                nested: true,
+                header: &self.keys.header,
+                rows: &list.rows,
+                selected: None,
+                top: list.top,
+                footer: footer(&self.hints.list),
+            };
+        }
         let hints = if nested {
             &self.hints.nested
         } else {
@@ -306,7 +340,7 @@ impl App {
             },
             selected: page.list.index(),
             top: page.list.top,
-            footer: message.map_or(Footer::Hints(hints), Footer::Message),
+            footer: footer(hints),
         }
     }
 
@@ -326,8 +360,14 @@ impl App {
         self.nested.last().unwrap_or(&self.overview)
     }
 
-    fn top_mut(&mut self) -> &mut Page {
-        self.nested.last_mut().unwrap_or(&mut self.overview)
+    /// The rows that the keys and the mouse act on.
+    fn list(&self) -> &List {
+        self.help.as_ref().unwrap_or(&self.top().list)
+    }
+
+    fn list_mut(&mut self) -> &mut List {
+        let top = self.nested.last_mut().unwrap_or(&mut self.overview);
+        self.help.as_mut().unwrap_or(&mut top.list)
     }
 
     fn say(&mut self, text: impl AsRef<str>, now: Now) {
@@ -343,7 +383,7 @@ impl App {
         }
         let height = self.height();
         let row = usize::from(y - self.body.y);
-        let list = &mut self.top_mut().list;
+        let list = self.list_mut();
         let index = list.top + row;
         let clicked = list.rows.get(index).and_then(Row::id).cloned();
         if clicked.is_none() {
@@ -358,7 +398,7 @@ impl App {
     }
 
     fn open(&mut self, now: Now) -> Vec<Effect> {
-        match self.top().list.item().and_then(|item| item.open.clone()) {
+        match self.list().item().and_then(|item| item.open.clone()) {
             None => vec![],
             Some(Open::Say(text)) => {
                 self.say(text, now);
@@ -377,7 +417,7 @@ impl App {
     }
 
     fn copy(&mut self, now: Now) -> Vec<Effect> {
-        let Some(text) = self.top().list.item().and_then(|item| item.copy.clone()) else {
+        let Some(text) = self.list().item().and_then(|item| item.copy.clone()) else {
             return vec![];
         };
         self.say(format!("Copied {text}"), now);
