@@ -433,6 +433,14 @@ impl Edit {
         })
     }
 
+    /// The same for a key of a pasted text, in which a line break and a tab are white space.
+    pub fn of_pasted(key: &KeyEvent) -> Option<Self> {
+        match key.code {
+            KeyCode::Enter | KeyCode::Tab => Some(Self::Insert(' ')),
+            _ => Self::of(key),
+        }
+    }
+
     fn by(key: Key) -> Option<Self> {
         let is_plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
         match key.code {

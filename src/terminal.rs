@@ -12,7 +12,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use ratatui::{
     backend::{Backend, CrosstermBackend},
     buffer::Buffer,
-    layout::Rect,
+    layout::{Position, Rect},
 };
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcgetwinsize, tcsetattr};
 
@@ -21,7 +21,11 @@ use crate::{app::View, theme::Theme, ui};
 /// The other screen, no cursor, and the mouse's buttons and wheel in SGR form. crossterm would
 /// ask for every movement of the mouse too, and each one would wake hiroen up.
 const ENTER: &str = "\x1b[?1049h\x1b[2J\x1b[?25l\x1b[?1000h\x1b[?1006h";
-const LEAVE: &str = "\x1b[?2026l\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l";
+const LEAVE: &str = "\x1b[?2026l\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l";
+
+/// The terminal puts a mark before and after a text that is pasted, or stops doing so.
+const MARK_PASTES: &str = "\x1b[?2004h";
+const LEAVE_PASTES: &str = "\x1b[?2004l";
 
 /// The terminal shows what is between these two at once.
 const FRAME_START: &str = "\x1b[?2026h";
@@ -38,6 +42,8 @@ pub struct Screen {
     backend: CrosstermBackend<BufWriter<File>>,
     /// The last frame, so that the next one writes only what differs.
     shown: Buffer,
+    /// While a search is shown. Elsewhere a paste is keys, as it is without the marks.
+    marks_pastes: bool,
     is_left: bool,
 }
 
@@ -49,6 +55,7 @@ impl Screen {
             shown: Buffer::empty(area(&tty)?),
             before: before.clone(),
             tty,
+            marks_pastes: false,
             is_left: false,
         };
         let mut raw = before;
@@ -87,12 +94,25 @@ impl Screen {
     }
 
     pub fn draw(&mut self, view: &View, theme: &Theme) -> io::Result<()> {
+        let takes_text = view.search.is_some();
+        if takes_text != self.marks_pastes {
+            self.marks_pastes = takes_text;
+            self.write(if takes_text {
+                MARK_PASTES
+            } else {
+                LEAVE_PASTES
+            })?;
+        }
         let mut next = Buffer::empty(self.shown.area);
         ui::draw(&mut next, view, theme);
         let changes = self.shown.diff(&next);
         if !changes.is_empty() {
             self.backend.write_all(FRAME_START.as_bytes())?;
             self.backend.draw(changes.into_iter())?;
+            // Drawing has moved the cursor, which is hidden but not without a meaning.
+            if let Some(Position { x, y }) = ui::cursor(next.area, view) {
+                self.write(&format!("\x1b[{};{}H", y + 1, x + 1))?;
+            }
             self.write(FRAME_END)?;
         }
         self.shown = next;

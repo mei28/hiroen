@@ -1406,13 +1406,16 @@ fn a_terminal_of_80_columns_shows_every_hint_whole() {
     footers.push(session.lines().swap_remove(23));
     session.press(Help);
     footers.push(session.lines().swap_remove(23));
+    session.press_all([Back, Search, Last]);
+    footers.push(session.lines().swap_remove(23));
     let expected = screen(
         80,
         "
   ↑↓ select   → open   / search   ? keys   y copy   Esc close ‖ 67%
   ↑↓ select   → open   ← back   / search   ? keys   y copy   q close ‖ 33%
   ↑↓ select   → open   ← back   / search   ? keys   y copy   q close ‖ 100%
-  ← back   q close ‖ 95%",
+  ← back   q close ‖ 95%
+  type to narrow   ↑↓ select   → open   Tab next section   Esc clear ‖ 100%",
     );
     assert_screen(footers, expected);
 }

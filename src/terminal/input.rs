@@ -18,6 +18,10 @@ pub enum Input {
     Color(Slot, Rgb),
     /// The answer to DA1. Every terminal gives it, and only after the ones to earlier questions.
     Attributes,
+    /// The keys from here to the end of the paste come from the clipboard. What is pasted is not
+    /// held back until its end, which can be in another read or never come.
+    PasteStarts,
+    PasteEnds,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,7 +151,11 @@ fn control_sequence(rest: &[u8]) -> Step {
         } else if parameters.starts_with('?') {
             (last == b'c').then_some(Input::Attributes)
         } else {
-            function_key(parameters, last)
+            match (parameters, last) {
+                ("200", b'~') => Some(Input::PasteStarts),
+                ("201", b'~') => Some(Input::PasteEnds),
+                _ => function_key(parameters, last),
+            }
         }
     });
     Step::Take(length, input)
@@ -495,18 +503,35 @@ mod tests {
         // Its letters would otherwise quit, copy or reload.
         assert_eq!(
             parse(
-                b"\x1b[200~\x1b[?2026;2$y\x1bPq#0;r\x1b\\\x1b]52;c;cXE=\x07\x1b_Gq\x1b\\\x1bOq\
+                b"\x1b[?2026;2$y\x1bPq#0;r\x1b\\\x1b]52;c;cXE=\x07\x1b_Gq\x1b\\\x1bOq\
                   \x1b]4;300;rgb:zz/q\x07\x1b[Mqqqj"
             ),
             [key(KeyCode::Char('j'))]
         );
     }
 
+    /// So a paste without its end takes nothing with it.
+    #[test]
+    fn the_marks_of_a_paste_stand_beside_what_is_in_it() {
+        assert_eq!(
+            parse("\x1b[200~日\r\x1b[201~\x1b[200~\x03".as_bytes()),
+            [
+                Input::PasteStarts,
+                key(KeyCode::Char('日')),
+                key(KeyCode::Enter),
+                Input::PasteEnds,
+                Input::PasteStarts,
+                chord(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            ]
+        );
+    }
+
     #[test]
     fn a_sequence_may_arrive_in_pieces() {
-        let whole = "\x1b[<0;10;5M日\x1b]11;rgb:fafa/fafa/f5f5\x1b\\\x1b[1;2A".as_bytes();
+        let whole = "\x1b[<0;10;5M日\x1b]11;rgb:fafa/fafa/f5f5\x1b\\\x1b[1;2A\x1b[200~";
+        let whole = whole.as_bytes();
         let expected = parse(whole);
-        assert_eq!(expected.len(), 4);
+        assert_eq!(expected.len(), 5);
         for cut in 1..whole.len() {
             let mut parser = Parser::default();
             let mut inputs = parser.feed(&whole[..cut]);

@@ -2,7 +2,10 @@
 
 use std::slice;
 
-use ratatui::{buffer::Buffer, layout::Rect};
+use ratatui::{
+    buffer::Buffer,
+    layout::{Position, Rect},
+};
 
 use crate::{
     app::{Footer, View},
@@ -53,7 +56,10 @@ pub fn draw(buffer: &mut Buffer, view: &View, theme: &Theme) {
     let mut body = areas.body;
     if let Some(text) = view.search {
         let [line, rest] = first_line(body);
-        canvas.search(line, text);
+        let line = within_margins(line);
+        let mark = Span::new(Role::Bar, "▏");
+        let spans = [typed(text, line.width).as_slice(), &[mark]].concat();
+        canvas.put(line, &spans, None);
         body = rest;
     }
     let rows = view.rows.iter().enumerate().skip(view.top);
@@ -61,6 +67,40 @@ pub fn draw(buffer: &mut Buffer, view: &View, theme: &Theme) {
         canvas.row(line, row, view.selected == Some(index));
     }
     canvas.footer(areas.footer, view, body.height);
+}
+
+/// Where the text of a search ends. A terminal shows there what an input method is composing.
+pub fn cursor(area: Rect, view: &View) -> Option<Position> {
+    let text = view.search?;
+    let [line, _] = first_line(body(area));
+    let line = within_margins(line);
+    if line.is_empty() {
+        return None;
+    }
+    let spans = typed(text, line.width);
+    let width: usize = spans.iter().map(|span| text::width(span.text())).sum();
+    let last = line.right() - 1;
+    let end = usize::from(line.x) + width;
+    Some(Position::new(
+        u16::try_from(end).map_or(last, |end| end.min(last)),
+        line.y,
+    ))
+}
+
+/// The slash and what is typed after it, in all but the last of `width` columns. Of a longer text
+/// the end shows, where a person types.
+fn typed(text: &str, width: u16) -> [Span; 2] {
+    let room = usize::from(width).saturating_sub(2);
+    let text = text::clean(text);
+    let (dots, end) = if text::width(&text) > room {
+        ("…", text::suffix(&text, room.saturating_sub(1)))
+    } else {
+        ("", text.as_str())
+    };
+    [
+        Span::new(Role::Dim, format!("/{dots}")),
+        Span::new(Role::Plain, end),
+    ]
 }
 
 /// The first line of `area` and what is below it. Without a line both are empty.
@@ -97,26 +137,6 @@ impl Canvas<'_> {
     fn rule(&mut self, area: Rect) {
         let line = Span::new(Role::Frame, "─".repeat(usize::from(area.width)));
         self.put(area, &[line], None);
-    }
-
-    /// What is typed, and a mark where the next character goes. Of a long text the end shows, where
-    /// a person types.
-    fn search(&mut self, area: Rect, text: &str) {
-        let area = within_margins(area);
-        // The slash and the mark take a column each.
-        let room = usize::from(area.width).saturating_sub(2);
-        let text = text::clean(text);
-        let (dots, end) = if text::width(&text) > room {
-            ("…", text::suffix(&text, room.saturating_sub(1)))
-        } else {
-            ("", text.as_str())
-        };
-        let spans = [
-            Span::new(Role::Dim, format!("/{dots}")),
-            Span::new(Role::Plain, end),
-            Span::new(Role::Bar, "▏"),
-        ];
-        self.put(area, &spans, None);
     }
 
     fn row(&mut self, area: Rect, row: &Row, selected: bool) {

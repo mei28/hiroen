@@ -18,6 +18,7 @@ use nix::sys::{
     resource::{UsageWho, getrusage},
     time::TimeValLike,
 };
+use ratatui::crossterm::event::KeyEvent;
 use signal_hook::{
     consts::{SIGHUP, SIGINT, SIGTERM, SIGWINCH},
     iterator::Signals,
@@ -160,6 +161,8 @@ struct Session<A> {
     escape_until: Option<Instant>,
     /// The end of the text of a search, which the page has not looked for yet.
     typed: String,
+    /// What is typed comes from the clipboard.
+    is_pasting: bool,
     shows_rgb: bool,
     /// Those of the configuration.
     colors: Option<Colors>,
@@ -212,6 +215,7 @@ where
             parser: Parser::default(),
             escape_until: None,
             typed: String::new(),
+            is_pasting: false,
             shows_rgb: setup.shows_rgb,
             theme: theme(&palette, setup.shows_rgb, colors.as_ref()),
             colors,
@@ -280,20 +284,16 @@ where
 
     fn handle_input(&mut self, input: Input) -> io::Result<ControlFlow<()>> {
         let action = match input {
-            Input::Key(key) if self.app.is_typing() => match Edit::of(&key) {
-                Some(Edit::Insert(character)) => {
-                    self.typed.push(character);
-                    None
-                }
-                Some(Edit::Erase) => {
-                    self.find_typed();
-                    self.app.erase();
-                    None
-                }
-                Some(Edit::Clear) => Some(Action::Leave),
-                None => self.keys.action(&key),
-            },
+            Input::Key(key) if self.app.is_typing() => self.edit(&key),
             Input::Key(key) => self.keys.action(&key),
+            Input::PasteStarts => {
+                self.is_pasting = self.app.is_typing();
+                None
+            }
+            Input::PasteEnds => {
+                self.is_pasting = false;
+                None
+            }
             Input::Mouse(mouse) => keys::mouse_action(&mouse),
             Input::Attributes => {
                 self.colors_until = None;
@@ -313,9 +313,33 @@ where
             Some(action) => {
                 self.find_typed();
                 let effects = self.app.apply(action, now());
+                // The end of a paste may never come, and the next search is another one.
+                self.is_pasting &= self.app.is_typing();
                 self.perform(effects)
             }
             None => Ok(ControlFlow::Continue(())),
+        }
+    }
+
+    /// Changes the text of the search. Returns what a key does that is not for the text.
+    fn edit(&mut self, key: &KeyEvent) -> Option<Action> {
+        let edit = if self.is_pasting {
+            Edit::of_pasted(key)
+        } else {
+            Edit::of(key)
+        };
+        match edit {
+            Some(Edit::Insert(character)) => {
+                self.typed.push(character);
+                None
+            }
+            Some(Edit::Erase) => {
+                self.find_typed();
+                self.app.erase();
+                None
+            }
+            Some(Edit::Clear) => Some(Action::Leave),
+            None => self.keys.action(key),
         }
     }
 
