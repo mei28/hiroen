@@ -36,6 +36,8 @@ class Hiroen < Formula
 
   def install
     bin.install "hiroen"
+    # Homebrew itself keeps the LICENSE, but not a folder.
+    prefix.install "licenses"
   end
 
   test do

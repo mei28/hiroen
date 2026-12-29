@@ -7,6 +7,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/licenses.sh
+      - .github/syntax-licenses.rs
       - Cargo.toml
       - Cargo.lock
 
@@ -80,6 +82,7 @@ jobs:
           name="hiroen-$VERSION-$TARGET"
           mkdir -p "dist/$name"
           cp "target/$TARGET/release/hiroen" LICENSE "dist/$name/"
+          .github/licenses.sh "$TARGET" "dist/$name/licenses"
           cd dist
           # Without these two, tar on macOS also packs hidden ._ files and the attributes of the runner.
           COPYFILE_DISABLE=1 tar --no-xattrs -czf "$name.tar.gz" "$name"
@@ -102,6 +105,7 @@ jobs:
             exit 1
           fi
           env -i PATH=/usr/bin:/bin "$hiroen" --help
+          ls "$fresh/$name/licenses"
           wc -c "dist/$name.tar.gz"
           cat "dist/$name.tar.gz.sha256"
 

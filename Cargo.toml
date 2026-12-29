@@ -43,3 +43,8 @@ strip = true
 [[bench]]
 name = "latency"
 harness = false
+
+# For .github/licenses.sh, which packs a release. It is not in the crate.
+[[example]]
+name = "syntax-licenses"
+path = ".github/syntax-licenses.rs"
