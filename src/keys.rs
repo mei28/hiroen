@@ -12,36 +12,57 @@ use crate::{
     terminal::input::{self, Input, Parser},
 };
 
-/// The actions by their names in the configuration, each with the keys it has without one. None of
-/// these keys needs a modifier.
-const STANDARD: [(&str, Action, &[KeyCode]); 14] = [
-    ("up", Action::Up, &[KeyCode::Up, KeyCode::Char('k')]),
-    ("down", Action::Down, &[KeyCode::Down, KeyCode::Char('j')]),
-    ("page_up", Action::PageUp, &[KeyCode::PageUp]),
+/// An action by its name in the configuration, with the keys it has without one.
+type Standard = (&'static str, Action, &'static [KeyCode]);
+
+/// All actions, in groups with a title. None of these keys needs a modifier.
+const STANDARD: [(&str, &[Standard]); 3] = [
     (
-        "page_down",
-        Action::PageDown,
-        &[KeyCode::PageDown, KeyCode::Char(' ')],
+        "MOVE",
+        &[
+            ("up", Action::Up, &[KeyCode::Up, KeyCode::Char('k')]),
+            ("down", Action::Down, &[KeyCode::Down, KeyCode::Char('j')]),
+            ("page_up", Action::PageUp, &[KeyCode::PageUp]),
+            (
+                "page_down",
+                Action::PageDown,
+                &[KeyCode::PageDown, KeyCode::Char(' ')],
+            ),
+            ("first", Action::First, &[KeyCode::Char('g')]),
+            ("last", Action::Last, &[KeyCode::Char('G')]),
+            ("next_section", Action::NextGroup, &[KeyCode::Tab]),
+            (
+                "previous_section",
+                Action::PreviousGroup,
+                &[KeyCode::BackTab],
+            ),
+        ],
     ),
-    ("first", Action::First, &[KeyCode::Char('g')]),
-    ("last", Action::Last, &[KeyCode::Char('G')]),
-    ("next_section", Action::NextGroup, &[KeyCode::Tab]),
     (
-        "previous_section",
-        Action::PreviousGroup,
-        &[KeyCode::BackTab],
+        "OPEN AND CLOSE",
+        &[
+            (
+                "open",
+                Action::Open,
+                &[KeyCode::Right, KeyCode::Char('l'), KeyCode::Enter],
+            ),
+            ("back", Action::Back, &[KeyCode::Left, KeyCode::Char('h')]),
+            ("back_or_close", Action::Leave, &[KeyCode::Esc]),
+            ("close", Action::Quit, &[KeyCode::Char('q')]),
+        ],
     ),
     (
-        "open",
-        Action::Open,
-        &[KeyCode::Right, KeyCode::Char('l'), KeyCode::Enter],
+        "OTHER",
+        &[
+            ("copy", Action::Copy, &[KeyCode::Char('y')]),
+            ("refresh", Action::Refresh, &[KeyCode::Char('r')]),
+        ],
     ),
-    ("back", Action::Back, &[KeyCode::Left, KeyCode::Char('h')]),
-    ("back_or_close", Action::Leave, &[KeyCode::Esc]),
-    ("close", Action::Quit, &[KeyCode::Char('q')]),
-    ("copy", Action::Copy, &[KeyCode::Char('y')]),
-    ("refresh", Action::Refresh, &[KeyCode::Char('r')]),
 ];
+
+fn standard() -> impl Iterator<Item = &'static Standard> {
+    STANDARD.iter().flat_map(|(_, actions)| *actions)
+}
 
 /// Closes hiroen whatever the other keys do, so that there is always a way out.
 const CONTROL_C: Key = Key {
@@ -244,7 +265,7 @@ impl Default for Keys {
             modifiers: KeyModifiers::NONE,
             code: *code,
         };
-        let bindings = STANDARD.iter().map(|(_, action, codes)| Binding {
+        let bindings = standard().map(|(_, action, codes)| Binding {
             action: *action,
             keys: codes.iter().map(plain).collect(),
         });
@@ -255,13 +276,12 @@ impl Default for Keys {
 impl Keys {
     /// The names of the actions in the configuration.
     pub fn action_names() -> impl Iterator<Item = &'static str> {
-        STANDARD.iter().map(|(name, ..)| *name)
+        standard().map(|(name, ..)| *name)
     }
 
     /// The action with this name in the configuration.
     pub fn action_named(name: &str) -> Option<Action> {
-        let mut actions = STANDARD.iter();
-        let (_, action, _) = actions.find(|(known, ..)| *known == name)?;
+        let (_, action, _) = standard().find(|(known, ..)| *known == name)?;
         Some(*action)
     }
 
