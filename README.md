@@ -29,6 +29,8 @@ the worktree of another task without leaving the one you are in.
 
 ## Keys
 
+These are the standard keys. The [configuration](#configuration) can change them.
+
 | Key | Action |
 |---|---|
 | `↑` `↓`, `k` `j` | Move the selection. The view scrolls at its edge |
@@ -89,7 +91,64 @@ hiroen          # the repository of the current directory
 hiroen ~/src/x  # another one
 ```
 
-Outside a repository, hiroen prints the reason and exits with status 1.
+Outside a repository, or with a mistake in its configuration, hiroen prints the reason and exits with
+status 1.
+
+## Configuration
+
+hiroen reads `~/.config/hiroen/config.toml` when it starts, on macOS as well as on Linux. If
+`XDG_CONFIG_HOME` is set, it reads `$XDG_CONFIG_HOME/hiroen/config.toml` instead. Without the file, the
+standard keys apply.
+
+This file adds `ctrl+n` and `ctrl+p`:
+
+```toml
+[keys]
+down = ["down", "j", "ctrl+n"]
+up = ["up", "k", "ctrl+p"]
+```
+
+An action in the file has the keys of its line and no others, so repeat the standard keys that you want to
+keep. An action that is not in the file keeps its standard keys, except those that the file gives to
+another action. An empty list, as in `refresh = []`, leaves an action without a key. The hints at the
+bottom of the screen show the first key of each action.
+
+These are all the actions, with their standard keys:
+
+```toml
+[keys]
+up = ["up", "k"]
+down = ["down", "j"]
+page_up = ["pageup"]
+page_down = ["pagedown", "space"]
+first = ["g"]
+last = ["G"]
+next_section = ["tab"]              # the next heading or hunk
+previous_section = ["shift+tab"]
+open = ["right", "l", "enter"]
+back = ["left", "h"]
+back_or_close = ["esc"]             # closes hiroen on the first screen
+close = ["q"]
+copy = ["y"]
+refresh = ["r"]
+```
+
+A key is one character, or one of `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`,
+`backspace`, `pageup` and `pagedown`. `ctrl+`, `alt+` and `shift+` can stand in front of it. For what
+Shift types, write the character: `G` and `?`, not `shift+g` and `shift+/`. On macOS, `alt+` works only in
+a terminal that sends Option as Alt.
+
+A terminal sends the same for some keys, such as `ctrl+j` and `enter`, and sends others in a form that
+hiroen cannot read, such as `ctrl+space`. hiroen refuses them, and names the key to write if there is one.
+It also refuses a key that the file gives twice.
+
+With a mistake in the file, hiroen does not start. It prints the file, the line and the reason:
+
+```
+hiroen: /home/you/.config/hiroen/config.toml:2: "ctrl+j" and "enter" are the same key in a terminal, write "enter"
+```
+
+`Ctrl-C` always closes hiroen, and the file cannot change that.
 
 ## Rex
 
@@ -171,8 +230,9 @@ The film at the top was recorded in a theme with few colors. This is the first s
   variables that could redirect git or make it write a trace.
 - A repository whose `core.worktree` names a folder below the one that holds `.git` shows git's error.
 - In a partial clone, a commit whose files were never fetched shows git's error.
-- Several repositories on one screen, the history as a graph, and a configuration file are planned but
-  not there yet.
+- The configuration sets the keys and nothing else: not the mouse, the colors, the number of commits on
+  the first screen or the time between two refreshes.
+- Several repositories on one screen and the history as a graph are planned but not there yet.
 
 ## Development
 

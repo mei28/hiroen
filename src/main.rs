@@ -9,8 +9,9 @@ use std::{
 };
 
 use hiroen::{
+    config::{self, Config},
     git::Repository,
-    run::{Setup, run},
+    run::{Setup, run_with},
     terminal::Screen,
     text,
 };
@@ -23,6 +24,8 @@ Usage: hiroen [DIR]
   DIR            a folder in the repository to show (default: the current folder)
   -h, --help     print this help
   -V, --version  print the version
+
+The keys can be set in ~/.config/hiroen/config.toml, or $XDG_CONFIG_HOME/hiroen/config.toml.
 ";
 
 enum Command {
@@ -82,18 +85,23 @@ fn show(directory: PathBuf) -> Result<(), Box<dyn Error>> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         return Err("start hiroen in a terminal".into());
     }
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let config = match config::path(env::var_os("XDG_CONFIG_HOME"), home.as_deref()) {
+        Some(path) => config::read(&path)?,
+        None => Config::default(),
+    };
     let repository = Repository::discover(&directory)?;
     let top_level = repository.top_level();
     let name = top_level.file_name().unwrap_or(top_level.as_os_str());
     let setup = Setup {
         repository: name.to_string_lossy().into_owned(),
-        home: env::var_os("HOME").map(PathBuf::from),
+        home,
         shows_rgb: shows_rgb(),
     };
     let tty = File::options().read(true).write(true).open("/dev/tty")?;
     let screen = Screen::enter(tty)?;
     screen.restore_on_panic()?;
-    run(screen, setup, move |query| repository.answer(query))?;
+    run_with(config, screen, setup, move |query| repository.answer(query))?;
     Ok(())
 }
 

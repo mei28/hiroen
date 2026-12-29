@@ -1,7 +1,8 @@
 # Implementation decisions
 
-The contracts for the first version and for the worktree page left some choices to the implementation.
-This file records each one, its reason, and the measurement behind it where there is one.
+The contracts for the first version, the worktree page and the configuration file left some choices to
+the implementation. This file records each one, its reason, and the measurement behind it where there is
+one.
 
 All measurements were taken on a MacBook Air (Apple M2, 8 cores, 24 GB), macOS 27.3, git 2.56.1, on
 2026-12-26 unless a section gives another date. "dotfiles" has 473 files, 1335 commits and 5 branches. "ketcher" has 20,677 files and
@@ -146,6 +147,44 @@ the worktree, and git fails instead. This has two costs:
   needs the search to find it.
 - A worktree with a colon in its path is still answered by the outer repository, because the variable is a
   list separated by colons.
+
+## The configuration file
+
+- The file lists the keys of each action, not the action of each key. A line then says everything about its
+  action, and its first key is the one for the footer. The cost is that adding a key means repeating the
+  standard ones, so the README lists them all. A test compares that list with the program.
+- A mistake ends hiroen before it starts git and before it takes the screen. Skipping the line instead
+  would look like a key that does not work, and the message would be lost behind the first screen.
+- A key is accepted only if a terminal sends it as itself. `src/terminal/input.rs` can turn a key into the
+  bytes a terminal sends for it, and the configuration passes them through the parser that reads the
+  keyboard. If another key comes out, such as `enter` for `ctrl+j`, the message names it. If none or more
+  than one comes out, as for `ctrl+space` and `alt+esc`, the key is refused. The parser decides, so there
+  is no list of exceptions that could fall behind it.
+- The bytes are those of the encoding that terminals start with, as kitty's documentation of the
+  [keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/#legacy-key-event-encoding) lists
+  it. Some terminals can tell more keys apart after a program asks them to. hiroen does not ask, because
+  the keys of a file would then depend on the terminal.
+- The names are those of the keys that the parser reads. Home, End and the function keys would need more
+  of it and are left out.
+- `Ctrl-C` is not part of the table of keys, so no file can leave hiroen without a key that closes it.
+- Shift with an arrow or a page key does what the key does alone, as it did before there was a file. It is
+  a key of its own only when the file names it.
+- Only a file that is not there means the standard keys. A file that cannot be read is an error, and so is a
+  link that leads to nothing, for the file and for the folder `hiroen` it is in. Such a file is often a link
+  into a repository of settings, and after a move hiroen would otherwise start with the standard keys and
+  not say why.
+- What is above that folder is not about hiroen. Where the folder cannot be seen, there is no file: with
+  `HOME=/dev/null`, as services have it, or in the home of another person, as after `sudo -u`. hiroen started
+  there before it had a file, and it still does.
+- The path is the same on macOS, where git reads `~/.config/git` too. A folder that is not absolute does
+  not count. The XDG specification says so for its variable, and with an empty `HOME` hiroen would read a
+  file of the repository it shows.
+- The file is read with the crate `toml`, without its support for serde. hiroen goes through the parsed
+  table itself, so it decides which mistake comes first and what the message says. This adds five crates:
+  `toml`, `toml_parser`, `toml_datetime`, `serde_spanned` and `winnow`.
+- `run` and `App::new` mean the standard configuration, and `run_with` and `App::with_hints` take another
+  one. The tests from before the file call the first two. They pass unchanged, which shows that the
+  standard keys and the footer are what they were.
 
 ## Where hiroen differs from the HTML mock
 

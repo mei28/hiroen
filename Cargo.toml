@@ -21,6 +21,7 @@ signal-hook = "0.3.18"
 similar = "3.3.0"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 thiserror = "2.0.24"
+toml = { version = "1.2.3", default-features = false, features = ["parse"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1.14.0"
 # Not used directly. ratatui 0.30 adds a cell for a halfwidth voiced mark (U+FF9E, U+FF9F), and

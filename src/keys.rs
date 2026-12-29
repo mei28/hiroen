@@ -1,30 +1,46 @@
 //! Which key does what. The only place that names keys.
 
+use std::{fmt, str::FromStr};
+
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
+use thiserror::Error;
 
-use crate::app::Action;
+use crate::{
+    app::Action,
+    terminal::input::{self, Input, Parser},
+};
 
-/// The keys of each action when nothing else is set. None of them needs a modifier.
-const STANDARD: [(Action, &[KeyCode]); 14] = [
-    (Action::Up, &[KeyCode::Up, KeyCode::Char('k')]),
-    (Action::Down, &[KeyCode::Down, KeyCode::Char('j')]),
-    (Action::PageUp, &[KeyCode::PageUp]),
-    (Action::PageDown, &[KeyCode::PageDown, KeyCode::Char(' ')]),
-    (Action::First, &[KeyCode::Char('g')]),
-    (Action::Last, &[KeyCode::Char('G')]),
-    (Action::NextGroup, &[KeyCode::Tab]),
-    (Action::PreviousGroup, &[KeyCode::BackTab]),
+/// The actions by their names in the configuration, each with the keys it has without one. None of
+/// these keys needs a modifier.
+const STANDARD: [(&str, Action, &[KeyCode]); 14] = [
+    ("up", Action::Up, &[KeyCode::Up, KeyCode::Char('k')]),
+    ("down", Action::Down, &[KeyCode::Down, KeyCode::Char('j')]),
+    ("page_up", Action::PageUp, &[KeyCode::PageUp]),
     (
+        "page_down",
+        Action::PageDown,
+        &[KeyCode::PageDown, KeyCode::Char(' ')],
+    ),
+    ("first", Action::First, &[KeyCode::Char('g')]),
+    ("last", Action::Last, &[KeyCode::Char('G')]),
+    ("next_section", Action::NextGroup, &[KeyCode::Tab]),
+    (
+        "previous_section",
+        Action::PreviousGroup,
+        &[KeyCode::BackTab],
+    ),
+    (
+        "open",
         Action::Open,
         &[KeyCode::Right, KeyCode::Char('l'), KeyCode::Enter],
     ),
-    (Action::Back, &[KeyCode::Left, KeyCode::Char('h')]),
-    (Action::Leave, &[KeyCode::Esc]),
-    (Action::Quit, &[KeyCode::Char('q')]),
-    (Action::Copy, &[KeyCode::Char('y')]),
-    (Action::Refresh, &[KeyCode::Char('r')]),
+    ("back", Action::Back, &[KeyCode::Left, KeyCode::Char('h')]),
+    ("back_or_close", Action::Leave, &[KeyCode::Esc]),
+    ("close", Action::Quit, &[KeyCode::Char('q')]),
+    ("copy", Action::Copy, &[KeyCode::Char('y')]),
+    ("refresh", Action::Refresh, &[KeyCode::Char('r')]),
 ];
 
 /// Closes hiroen whatever the other keys do, so that there is always a way out.
@@ -32,6 +48,28 @@ const CONTROL_C: Key = Key {
     modifiers: KeyModifiers::CONTROL,
     code: KeyCode::Char('c'),
 };
+
+/// The modifiers, as the configuration and as the footer writes them.
+const MODIFIERS: [(KeyModifiers, &str, &str); 3] = [
+    (KeyModifiers::CONTROL, "ctrl", "Ctrl"),
+    (KeyModifiers::ALT, "alt", "Alt"),
+    (KeyModifiers::SHIFT, "shift", "Shift"),
+];
+
+/// The keys with a name, in the same two forms. Any other key is the character it types.
+const NAMED: [(KeyCode, &str, &str); 11] = [
+    (KeyCode::Up, "up", "↑"),
+    (KeyCode::Down, "down", "↓"),
+    (KeyCode::Left, "left", "←"),
+    (KeyCode::Right, "right", "→"),
+    (KeyCode::Enter, "enter", "Enter"),
+    (KeyCode::Esc, "esc", "Esc"),
+    (KeyCode::Tab, "tab", "Tab"),
+    (KeyCode::Char(' '), "space", "Space"),
+    (KeyCode::Backspace, "backspace", "Backspace"),
+    (KeyCode::PageUp, "pageup", "PageUp"),
+    (KeyCode::PageDown, "pagedown", "PageDown"),
+];
 
 /// A key and the modifiers held with it, in the form the terminal's parser gives them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,16 +79,153 @@ pub struct Key {
 }
 
 impl Key {
-    /// As the footer writes it.
-    fn label(self) -> String {
-        match self.code {
-            KeyCode::Up => "↑".into(),
-            KeyCode::Down => "↓".into(),
-            KeyCode::Left => "←".into(),
-            KeyCode::Right => "→".into(),
-            code => code.to_string(),
+    /// The key hiroen reads when a terminal sends this one. None when that is not one key.
+    fn through_a_terminal(self) -> Option<Self> {
+        let sent = input::bytes(&KeyEvent::new(self.code, self.modifiers))?;
+        let mut parser = Parser::default();
+        let mut inputs = parser.feed(&sent);
+        inputs.extend(parser.take_escape());
+        match inputs[..] {
+            [
+                Input::Key(KeyEvent {
+                    modifiers, code, ..
+                }),
+            ] => Some(Self { modifiers, code }),
+            _ => None,
         }
     }
+
+    /// Shift makes another sign of it, and the keyboard decides which. Ctrl would hide that.
+    fn is_shifted_sign(self) -> bool {
+        let held = self.modifiers - KeyModifiers::ALT;
+        held == KeyModifiers::SHIFT && matches!(self.code, KeyCode::Char(_))
+    }
+
+    /// As it is on the keyboard, where Shift-Tab is no key of its own.
+    fn pressed(self) -> (KeyModifiers, KeyCode) {
+        match self.code {
+            KeyCode::BackTab => (self.modifiers | KeyModifiers::SHIFT, KeyCode::Tab),
+            code => (self.modifiers, code),
+        }
+    }
+
+    /// As the footer writes it.
+    fn label(self) -> String {
+        let (modifiers, code) = self.pressed();
+        let held = MODIFIERS
+            .iter()
+            .filter(|(modifier, ..)| modifiers.contains(*modifier));
+        let held: String = held.map(|(.., label)| format!("{label}-")).collect();
+        let name = match NAMED.iter().find(|(named, ..)| *named == code) {
+            Some((.., label)) => (*label).to_owned(),
+            // Ctrl does not tell `n` from `N`, and the capital is the usual way to write it.
+            None if modifiers.contains(KeyModifiers::CONTROL) => code.to_string().to_uppercase(),
+            None => code.to_string(),
+        };
+        held + &name
+    }
+}
+
+/// Why a text names no key that can be set.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum KeyError {
+    #[error(
+        "hiroen does not know the key {0:?}. It knows any character and {names}, each also after \
+         ctrl+, alt+ or shift+",
+        names = NAMED.map(|(_, name, _)| name).join(", ")
+    )]
+    Unknown(String),
+    /// The terminal sends the same for both, or this is another way to write a key with a name.
+    #[error(
+        "{written:?} and {key:?} are the same key in a terminal, write {key:?}",
+        key = key.to_string()
+    )]
+    Same { written: String, key: Key },
+    /// Written as the footer does.
+    #[error("the name of {written:?} in this file is {key:?}", key = key.to_string())]
+    Label { written: String, key: Key },
+    #[error("a terminal sends the character that shift types, write that instead of {0:?}")]
+    Shifted(String),
+    #[error("a terminal does not send {0:?} as a key that hiroen can read, choose another one")]
+    Unreadable(String),
+    #[error("ctrl+c always closes hiroen and cannot be set, leave it out")]
+    AlwaysCloses,
+}
+
+impl FromStr for Key {
+    type Err = KeyError;
+
+    /// Reads the notation of the configuration, such as `ctrl+n`.
+    fn from_str(text: &str) -> Result<Self, KeyError> {
+        let unknown = || KeyError::Unknown(text.to_owned());
+        let (modifiers, name) = split_modifiers(text);
+        let labelled = NAMED.iter().find(|(.., label)| *label == name);
+        let code = labelled.map(|(code, ..)| *code);
+        let key = match code.or_else(|| code_named(name)).ok_or_else(unknown)? {
+            KeyCode::Tab if modifiers.contains(KeyModifiers::SHIFT) => Self {
+                modifiers: modifiers - KeyModifiers::SHIFT,
+                code: KeyCode::BackTab,
+            },
+            code => Self { modifiers, code },
+        };
+        match key.through_a_terminal() {
+            None if key.is_shifted_sign() => Err(KeyError::Shifted(text.to_owned())),
+            None => Err(KeyError::Unreadable(text.to_owned())),
+            Some(CONTROL_C) => Err(KeyError::AlwaysCloses),
+            Some(read) if labelled.is_some() => Err(KeyError::Label {
+                written: text.to_owned(),
+                key: read,
+            }),
+            // A space has a name, so that every key has one notation.
+            Some(read) if read != key || name == " " => Err(KeyError::Same {
+                written: text.to_owned(),
+                key: read,
+            }),
+            Some(_) => Ok(key),
+        }
+    }
+}
+
+/// The notation `from_str` reads.
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (modifiers, code) = self.pressed();
+        for (modifier, name, _) in MODIFIERS {
+            if modifiers.contains(modifier) {
+                write!(f, "{name}+")?;
+            }
+        }
+        match NAMED.iter().find(|(named, ..)| *named == code) {
+            Some((_, name, _)) => f.write_str(name),
+            None => write!(f, "{code}"),
+        }
+    }
+}
+
+/// The modifiers in front of a key, each at most once, and the rest.
+fn split_modifiers(text: &str) -> (KeyModifiers, &str) {
+    let mut modifiers = KeyModifiers::NONE;
+    let mut rest = text;
+    while let Some((modifier, after)) = MODIFIERS.iter().find_map(|(modifier, name, _)| {
+        let after = rest.strip_prefix(name)?.strip_prefix('+')?;
+        (!modifiers.contains(*modifier)).then_some((*modifier, after))
+    }) {
+        modifiers |= modifier;
+        rest = after;
+    }
+    (modifiers, rest)
+}
+
+fn code_named(name: &str) -> Option<KeyCode> {
+    if let Some((code, ..)) = NAMED.iter().find(|(_, known, _)| *known == name) {
+        return Some(*code);
+    }
+    let mut characters = name.chars();
+    let character = characters.next()?;
+    characters
+        .next()
+        .is_none()
+        .then_some(KeyCode::Char(character))
 }
 
 /// The keys of every action, one binding for each. Ctrl-C is in none of them.
@@ -69,7 +244,7 @@ impl Default for Keys {
             modifiers: KeyModifiers::NONE,
             code: *code,
         };
-        let bindings = STANDARD.iter().map(|(action, codes)| Binding {
+        let bindings = STANDARD.iter().map(|(_, action, codes)| Binding {
             action: *action,
             keys: codes.iter().map(plain).collect(),
         });
@@ -78,38 +253,84 @@ impl Default for Keys {
 }
 
 impl Keys {
+    /// The names of the actions in the configuration.
+    pub fn action_names() -> impl Iterator<Item = &'static str> {
+        STANDARD.iter().map(|(name, ..)| *name)
+    }
+
+    /// The action with this name in the configuration.
+    pub fn action_named(name: &str) -> Option<Action> {
+        let mut actions = STANDARD.iter();
+        let (_, action, _) = actions.find(|(known, ..)| *known == name)?;
+        Some(*action)
+    }
+
+    /// Gives `action` these keys instead of those it has, and takes them away from the others.
+    pub fn bind(&mut self, action: Action, keys: &[Key]) {
+        for binding in &mut self.0 {
+            if binding.action == action {
+                binding.keys = keys.to_vec();
+            } else {
+                binding.keys.retain(|key| !keys.contains(key));
+            }
+        }
+    }
+
     pub fn action(&self, key: &KeyEvent) -> Option<Action> {
         let pressed = Key {
-            // Shift is already in the key itself: `G` and BackTab are keys of their own.
-            modifiers: key.modifiers - KeyModifiers::SHIFT,
+            modifiers: key.modifiers,
             code: key.code,
         };
-        if pressed == CONTROL_C {
+        // Shift is already in `G` and BackTab. With an arrow it matters only if the file says so.
+        let without_shift = Key {
+            modifiers: key.modifiers - KeyModifiers::SHIFT,
+            ..pressed
+        };
+        if without_shift == CONTROL_C {
             return Some(Action::Quit);
         }
+        self.bound(pressed).or_else(|| self.bound(without_shift))
+    }
+
+    fn bound(&self, key: Key) -> Option<Action> {
         let mut bindings = self.0.iter();
-        let binding = bindings.find(|binding| binding.keys.contains(&pressed))?;
+        let binding = bindings.find(|binding| binding.keys.contains(&key))?;
         Some(binding.action)
     }
 
-    /// What the footer explains, each with the first key of its action.
+    /// What the footer explains, each with the first key of its action. What has no key is left out.
     pub fn hints(&self) -> Hints {
-        let hint = |actions: &[Action], what: &str| {
-            let first = actions.iter().filter_map(|action| self.first(*action));
-            let keys: String = first.map(Key::label).collect();
-            format!("{keys} {what}")
+        let label = |action| self.first(action).map(Key::label);
+        let page = |back: Option<String>, close: String| {
+            let hints = [
+                (self.select_label(), "select"),
+                (label(Action::Open), "open"),
+                (back, "back"),
+                (label(Action::NextGroup), "next section"),
+                (label(Action::Copy), "copy"),
+                (Some(close), "close"),
+            ];
+            let hints = hints
+                .into_iter()
+                .filter_map(|(key, what)| Some(format!("{} {what}", key?)));
+            hints.collect::<Vec<_>>().join("   ")
         };
-        let select = hint(&[Action::Up, Action::Down], "select");
-        let open = hint(&[Action::Open], "open");
-        let back = hint(&[Action::Back], "back");
-        let next = hint(&[Action::NextGroup], "next section");
-        let copy = hint(&[Action::Copy], "copy");
-        let leave = hint(&[Action::Leave], "close");
-        let quit = hint(&[Action::Quit], "close");
+        let back = label(Action::Back).or_else(|| label(Action::Leave));
+        let quit = label(Action::Quit).unwrap_or_else(|| CONTROL_C.label());
+        let leave = label(Action::Leave).unwrap_or_else(|| quit.clone());
         Hints {
-            first_page: [&*select, &open, &next, &copy, &leave].join(BETWEEN_HINTS),
-            nested: [&*select, &open, &back, &next, &copy, &quit].join(BETWEEN_HINTS),
+            first_page: page(None, leave),
+            nested: page(back, quit),
         }
+    }
+
+    /// Both keys that move the selection. `↑↓` needs no space in between, `Ctrl-P Ctrl-N` does.
+    fn select_label(&self) -> Option<String> {
+        let keys = [Action::Up, Action::Down].map(|action| self.first(action));
+        let labels: Vec<_> = keys.into_iter().flatten().map(Key::label).collect();
+        let are_short = labels.iter().all(|label| label.chars().count() == 1);
+        let both = labels.join(if are_short { "" } else { " " });
+        (!both.is_empty()).then_some(both)
     }
 
     fn first(&self, action: Action) -> Option<Key> {
@@ -118,8 +339,6 @@ impl Keys {
         binding.keys.first().copied()
     }
 }
-
-const BETWEEN_HINTS: &str = "   ";
 
 /// The keys the footer explains, as text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,6 +424,303 @@ mod tests {
             assert_eq!(press(KeyCode::Char('q'), modifiers), None);
             assert_eq!(press(KeyCode::Down, modifiers), None);
         }
+    }
+
+    const CONTROL: KeyModifiers = KeyModifiers::CONTROL;
+    const ALT: KeyModifiers = KeyModifiers::ALT;
+    const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
+
+    #[test]
+    fn a_key_is_written_as_its_modifiers_and_a_character_or_a_name() {
+        for (text, modifiers, code) in [
+            ("n", KeyModifiers::NONE, KeyCode::Char('n')),
+            ("G", KeyModifiers::NONE, KeyCode::Char('G')),
+            ("日", KeyModifiers::NONE, KeyCode::Char('日')),
+            ("+", KeyModifiers::NONE, KeyCode::Char('+')),
+            ("up", KeyModifiers::NONE, KeyCode::Up),
+            ("down", KeyModifiers::NONE, KeyCode::Down),
+            ("left", KeyModifiers::NONE, KeyCode::Left),
+            ("right", KeyModifiers::NONE, KeyCode::Right),
+            ("enter", KeyModifiers::NONE, KeyCode::Enter),
+            ("esc", KeyModifiers::NONE, KeyCode::Esc),
+            ("tab", KeyModifiers::NONE, KeyCode::Tab),
+            ("space", KeyModifiers::NONE, KeyCode::Char(' ')),
+            ("backspace", KeyModifiers::NONE, KeyCode::Backspace),
+            ("pageup", KeyModifiers::NONE, KeyCode::PageUp),
+            ("pagedown", KeyModifiers::NONE, KeyCode::PageDown),
+            ("ctrl+n", CONTROL, KeyCode::Char('n')),
+            ("alt+n", ALT, KeyCode::Char('n')),
+            ("alt+N", ALT, KeyCode::Char('N')),
+            ("alt++", ALT, KeyCode::Char('+')),
+            ("alt+space", ALT, KeyCode::Char(' ')),
+            ("alt+enter", ALT, KeyCode::Enter),
+            ("shift+up", SHIFT, KeyCode::Up),
+            ("ctrl+pagedown", CONTROL, KeyCode::PageDown),
+            ("ctrl+alt+n", CONTROL | ALT, KeyCode::Char('n')),
+            ("alt+ctrl+n", CONTROL | ALT, KeyCode::Char('n')),
+            ("shift+alt+ctrl+left", CONTROL | ALT | SHIFT, KeyCode::Left),
+            // The terminal's parser has a key of its own for this one.
+            ("shift+tab", KeyModifiers::NONE, KeyCode::BackTab),
+        ] {
+            assert_eq!(text.parse(), Ok(Key { modifiers, code }), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_key_has_one_notation_and_no_other_text_is_a_key() {
+        for text in [
+            "",
+            "jj",
+            "home",
+            "f1",
+            "escape",
+            "return",
+            "Down",
+            "Ctrl+n",
+            "control+n",
+            "ctrl-n",
+            "ctrl",
+            "ctrl+",
+            "+ctrl",
+            "n+ctrl",
+            "ctrl+ctrl+n",
+            "ctrl+alt+ctrl+n",
+            "ctrl+ n",
+            " n",
+        ] {
+            let unknown = Err(KeyError::Unknown(text.into()));
+            assert_eq!(text.parse::<Key>(), unknown, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_is_written_back_as_the_file_has_it() {
+        for text in [
+            "n",
+            "G",
+            "日",
+            "+",
+            "up",
+            "down",
+            "left",
+            "right",
+            "enter",
+            "esc",
+            "tab",
+            "space",
+            "backspace",
+            "pageup",
+            "pagedown",
+            "ctrl+n",
+            "alt+N",
+            "ctrl+alt+n",
+            "shift+tab",
+            "ctrl+alt+shift+left",
+        ] {
+            let key: Key = text.parse().unwrap();
+            assert_eq!(key.to_string(), text);
+        }
+        let key: Key = "shift+alt+ctrl+left".parse().unwrap();
+        assert_eq!(key.to_string(), "ctrl+alt+shift+left", "the order is fixed");
+    }
+
+    #[test]
+    fn a_key_that_is_another_one_in_a_terminal_is_refused_with_its_name() {
+        for (text, key) in [
+            ("ctrl+j", "enter"),
+            ("ctrl+m", "enter"),
+            ("ctrl+i", "tab"),
+            ("ctrl+[", "esc"),
+            ("ctrl+N", "ctrl+n"),
+            ("ctrl+shift+n", "ctrl+n"),
+            ("ctrl+alt+j", "alt+enter"),
+            ("ctrl+backspace", "ctrl+h"),
+            ("ctrl+enter", "enter"),
+            ("ctrl+shift+tab", "shift+tab"),
+            ("shift+g", "G"),
+            ("shift+G", "G"),
+            ("alt+shift+g", "alt+G"),
+            ("shift+enter", "enter"),
+            ("shift+space", "space"),
+            // These have a name, so that no key has two notations.
+            (" ", "space"),
+            ("alt+ ", "alt+space"),
+            ("\t", "tab"),
+            ("\n", "enter"),
+        ] {
+            let same = KeyError::Same {
+                written: text.into(),
+                key: key.parse().unwrap(),
+            };
+            assert_eq!(text.parse::<Key>(), Err(same), "{text:?}");
+        }
+    }
+
+    /// Copied from the footer or from the README, `↑` would be a character that no keyboard types.
+    #[test]
+    fn the_way_the_footer_writes_a_key_is_refused_with_its_name() {
+        for (text, name) in [
+            ("↑", "up"),
+            ("↓", "down"),
+            ("←", "left"),
+            ("→", "right"),
+            ("shift+↑", "shift+up"),
+            ("Enter", "enter"),
+            ("Esc", "esc"),
+            ("PageDown", "pagedown"),
+        ] {
+            let label = KeyError::Label {
+                written: text.into(),
+                key: name.parse().unwrap(),
+            };
+            assert_eq!(text.parse::<Key>(), Err(label), "{text}");
+        }
+    }
+
+    /// Which one it types depends on the keyboard, so hiroen cannot name it.
+    #[test]
+    fn shift_with_a_sign_is_refused_in_favor_of_what_it_types() {
+        for text in ["shift+1", "shift+/", "shift+?", "alt+shift+1"] {
+            let shifted = Err(KeyError::Shifted(text.into()));
+            assert_eq!(text.parse::<Key>(), shifted, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_key_that_does_not_arrive_as_one_key_is_refused() {
+        for text in [
+            "alt+[",
+            "alt+]",
+            "alt+O",
+            "alt+P",
+            "alt+esc",
+            "alt+shift+tab",
+            "ctrl+space",
+            "ctrl+]",
+            "ctrl+\\",
+            "ctrl+1",
+            "ctrl+/",
+            "ctrl++",
+            "ctrl+日",
+            "\0",
+            "\u{85}",
+        ] {
+            let unreadable = Err(KeyError::Unreadable(text.into()));
+            assert_eq!(text.parse::<Key>(), unreadable, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn control_c_cannot_be_set_in_any_notation() {
+        for text in ["ctrl+c", "ctrl+C", "ctrl+shift+c"] {
+            assert_eq!(text.parse::<Key>(), Err(KeyError::AlwaysCloses), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_standard_keys_pass_the_check_of_the_file() {
+        let bindings = Keys::default().0;
+        assert_eq!(bindings.len(), 14);
+        for key in bindings.iter().flat_map(|binding| &binding.keys) {
+            assert_eq!(key.to_string().parse(), Ok(*key), "{key}");
+        }
+    }
+
+    /// The footer of the first page and of one that was opened from it.
+    fn footer(changes: &[(&str, &[&str])]) -> [String; 2] {
+        let mut keys = Keys::default();
+        for (name, texts) in changes {
+            let own: Vec<Key> = texts.iter().map(|text| text.parse().unwrap()).collect();
+            keys.bind(Keys::action_named(name).unwrap(), &own);
+        }
+        let hints = keys.hints();
+        [hints.first_page, hints.nested]
+    }
+
+    #[test]
+    fn the_footer_writes_a_key_as_the_readme_does() {
+        for (text, label) in [
+            ("up", "↑"),
+            ("down", "↓"),
+            ("left", "←"),
+            ("right", "→"),
+            ("enter", "Enter"),
+            ("esc", "Esc"),
+            ("tab", "Tab"),
+            ("shift+tab", "Shift-Tab"),
+            ("space", "Space"),
+            ("backspace", "Backspace"),
+            ("pageup", "PageUp"),
+            ("pagedown", "PageDown"),
+            ("ctrl+n", "Ctrl-N"),
+            ("alt+n", "Alt-n"),
+            ("alt+N", "Alt-N"),
+            ("ctrl+alt+n", "Ctrl-Alt-N"),
+            ("shift+up", "Shift-↑"),
+            ("G", "G"),
+            ("日", "日"),
+        ] {
+            let [first_page, _] = footer(&[("copy", &[text])]);
+            let copy = format!("   {label} copy");
+            assert!(first_page.contains(&copy), "{text}: {first_page}");
+        }
+    }
+
+    #[test]
+    fn the_footer_shows_the_first_key_of_each_action() {
+        let rest = "   → open   Tab next section   y copy   Esc close";
+        for (up, down, select) in [
+            (
+                &["ctrl+p", "up"][..],
+                &["ctrl+n", "down"][..],
+                "Ctrl-P Ctrl-N",
+            ),
+            (&["k", "up"], &["j", "down"], "kj"),
+            (&["up"], &["space"], "↑ Space"),
+            (&[], &["down"], "↓"),
+            (&["pageup"], &[], "PageUp"),
+        ] {
+            let [first_page, _] = footer(&[("page_up", &[]), ("up", up), ("down", down)]);
+            assert_eq!(first_page, format!("{select} select{rest}"));
+        }
+    }
+
+    #[test]
+    fn the_footer_leaves_out_what_has_no_key_and_always_says_how_to_close() {
+        let standard = footer(&[]);
+        assert_eq!(
+            standard,
+            [
+                "↑↓ select   → open   Tab next section   y copy   Esc close",
+                "↑↓ select   → open   ← back   Tab next section   y copy   q close",
+            ]
+        );
+        assert_eq!(
+            footer(&[("up", &[]), ("down", &[]), ("open", &[]), ("copy", &[])]),
+            [
+                "Tab next section   Esc close",
+                "← back   Tab next section   q close",
+            ]
+        );
+        // The key that also closes goes back too.
+        assert_eq!(
+            footer(&[("back", &[]), ("next_section", &[])]),
+            [
+                "↑↓ select   → open   y copy   Esc close",
+                "↑↓ select   → open   Esc back   y copy   q close",
+            ]
+        );
+        assert_eq!(
+            footer(&[("back_or_close", &[]), ("close", &["x"])]),
+            [
+                "↑↓ select   → open   Tab next section   y copy   x close",
+                "↑↓ select   → open   ← back   Tab next section   y copy   x close",
+            ]
+        );
+        assert_eq!(
+            footer(&[("back", &[]), ("back_or_close", &[]), ("close", &[])]),
+            ["↑↓ select   → open   Tab next section   y copy   Ctrl-C close"; 2]
+        );
     }
 
     #[test]

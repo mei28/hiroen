@@ -255,6 +255,54 @@ fn channel(digits: &str) -> Option<u8> {
     u8::try_from(value * 255 / largest).ok()
 }
 
+/// What a terminal sends for a key: the way back from `function_key` and `character`. None for a
+/// key without a code of its own, and where the code depends on the keyboard.
+///
+/// This is the encoding every terminal starts with. kitty has a table of it:
+/// <https://sw.kovidgoyal.net/kitty/keyboard-protocol/#legacy-key-event-encoding>
+pub fn bytes(key: &KeyEvent) -> Option<Vec<u8>> {
+    let held = |modifier| key.modifiers.contains(modifier);
+    let text = match key.code {
+        KeyCode::Up => return Some(sequence(key.modifiers, 1, 'A')),
+        KeyCode::Down => return Some(sequence(key.modifiers, 1, 'B')),
+        KeyCode::Right => return Some(sequence(key.modifiers, 1, 'C')),
+        KeyCode::Left => return Some(sequence(key.modifiers, 1, 'D')),
+        KeyCode::PageUp => return Some(sequence(key.modifiers, 5, '~')),
+        KeyCode::PageDown => return Some(sequence(key.modifiers, 6, '~')),
+        KeyCode::BackTab => "\x1b[Z".into(),
+        KeyCode::Enter => "\r".into(),
+        KeyCode::Tab => "\t".into(),
+        KeyCode::Esc => "\x1b".into(),
+        KeyCode::Backspace if held(KeyModifiers::CONTROL) => "\x08".into(),
+        KeyCode::Backspace => "\x7f".into(),
+        // Ctrl leaves the lower five bits of a letter and of the few signs next to them.
+        KeyCode::Char(letter @ ('@'..='_' | 'a'..='z')) if held(KeyModifiers::CONTROL) => {
+            char::from(letter as u8 & 0x1f).to_string()
+        }
+        KeyCode::Char(_) if held(KeyModifiers::CONTROL) => return None,
+        KeyCode::Char(letter) if held(KeyModifiers::SHIFT) && letter.is_alphabetic() => {
+            letter.to_uppercase().to_string()
+        }
+        KeyCode::Char(sign) if held(KeyModifiers::SHIFT) && sign != ' ' => return None,
+        KeyCode::Char(character) => character.to_string(),
+        _ => return None,
+    };
+    let alt = if held(KeyModifiers::ALT) { "\x1b" } else { "" };
+    Some(format!("{alt}{text}").into_bytes())
+}
+
+/// An arrow or a page key, with the modifiers as a second number. An arrow alone has no number.
+fn sequence(modifiers: KeyModifiers, number: u8, last: char) -> Vec<u8> {
+    let held = MODIFIER_BITS.iter().filter(|(_, m)| modifiers.contains(*m));
+    let parameter = 1 + held.map(|(bit, _)| bit).sum::<u8>();
+    let text = match (number, parameter) {
+        (1, 1) => format!("\x1b[{last}"),
+        (_, 1) => format!("\x1b[{number}{last}"),
+        _ => format!("\x1b[{number};{parameter}{last}"),
+    };
+    text.into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +363,69 @@ mod tests {
                 chord(KeyCode::Down, KeyModifiers::CONTROL),
                 chord(KeyCode::PageDown, KeyModifiers::ALT),
             ]
+        );
+    }
+
+    #[test]
+    fn what_a_terminal_sends_for_a_key() {
+        const NONE: KeyModifiers = KeyModifiers::NONE;
+        const CONTROL: KeyModifiers = KeyModifiers::CONTROL;
+        const ALT: KeyModifiers = KeyModifiers::ALT;
+        const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
+        let sent = |modifiers, code| bytes(&KeyEvent::new(code, modifiers));
+        for (modifiers, code, expected) in [
+            (NONE, KeyCode::Char('q'), "q"),
+            (NONE, KeyCode::Char('日'), "日"),
+            (NONE, KeyCode::Char(' '), " "),
+            (NONE, KeyCode::Enter, "\r"),
+            (NONE, KeyCode::Tab, "\t"),
+            (NONE, KeyCode::Esc, "\x1b"),
+            (NONE, KeyCode::Backspace, "\x7f"),
+            (NONE, KeyCode::Up, "\x1b[A"),
+            (NONE, KeyCode::Down, "\x1b[B"),
+            (NONE, KeyCode::Right, "\x1b[C"),
+            (NONE, KeyCode::Left, "\x1b[D"),
+            (NONE, KeyCode::PageUp, "\x1b[5~"),
+            (NONE, KeyCode::PageDown, "\x1b[6~"),
+            (NONE, KeyCode::BackTab, "\x1b[Z"),
+            // An arrow says which modifiers are held.
+            (SHIFT, KeyCode::Up, "\x1b[1;2A"),
+            (ALT, KeyCode::Down, "\x1b[1;3B"),
+            (CONTROL | ALT | SHIFT, KeyCode::Left, "\x1b[1;8D"),
+            (CONTROL, KeyCode::PageUp, "\x1b[5;5~"),
+            // Alt is an escape in front of any other key.
+            (ALT, KeyCode::Char('n'), "\x1bn"),
+            (ALT, KeyCode::Enter, "\x1b\r"),
+            (CONTROL | ALT, KeyCode::Char('n'), "\x1b\x0e"),
+            (ALT, KeyCode::BackTab, "\x1b\x1b[Z"),
+            // Ctrl keeps the lower five bits, which makes some keys the same.
+            (CONTROL, KeyCode::Char('n'), "\x0e"),
+            (CONTROL, KeyCode::Char('N'), "\x0e"),
+            (CONTROL, KeyCode::Char('j'), "\n"),
+            (CONTROL, KeyCode::Char('i'), "\t"),
+            (CONTROL, KeyCode::Char('['), "\x1b"),
+            (CONTROL, KeyCode::Backspace, "\x08"),
+            // Shift has done its work before the key is sent, or is lost.
+            (SHIFT, KeyCode::Char('g'), "G"),
+            (SHIFT, KeyCode::Char('G'), "G"),
+            (SHIFT, KeyCode::Char(' '), " "),
+            (SHIFT, KeyCode::Enter, "\r"),
+            (CONTROL, KeyCode::Enter, "\r"),
+        ] {
+            let sent = sent(modifiers, code);
+            assert_eq!(
+                sent.as_deref(),
+                Some(expected.as_bytes()),
+                "{modifiers} {code}"
+            );
+        }
+        // Which character Shift makes of a digit depends on the keyboard. Ctrl has no code for one.
+        assert_eq!(sent(SHIFT, KeyCode::Char('1')), None);
+        assert_eq!(sent(CONTROL, KeyCode::Char('1')), None);
+        assert_eq!(
+            sent(NONE, KeyCode::Home),
+            None,
+            "the parser does not know it"
         );
     }
 

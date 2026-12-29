@@ -21,7 +21,14 @@
         pkgs = nixpkgs.legacyPackages.${system};
         craneLib = crane.mkLib pkgs;
 
-        src = craneLib.cleanCargoSource ./.;
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [
+            (craneLib.fileset.commonCargoSources ./.)
+            # A test compares the keys in it with the standard ones.
+            ./README.md
+          ];
+        };
 
         commonArgs = {
           inherit src;

@@ -24,6 +24,12 @@ fn help_names_the_argument_and_the_options() {
 }
 
 #[test]
+fn help_names_the_configuration_file() {
+    let help = text(&hiroen(&["--help"]).stdout);
+    assert!(help.contains("~/.config/hiroen/config.toml"), "{help}");
+}
+
+#[test]
 fn version_is_the_one_of_the_crate() {
     let output = hiroen(&["--version"]);
     assert!(output.status.success());
