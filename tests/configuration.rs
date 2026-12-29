@@ -129,12 +129,10 @@ back = ["ctrl+b"]
     );
     let repository = repository();
     let mut terminal = settings.open(&repository.root());
-    terminal.wait_for("  Ctrl-P Ctrl-N select   → open   Tab next section   y copy   Esc close");
+    terminal.wait_for("  Ctrl-P Ctrl-N select   → open   ? keys   y copy   Esc close");
     wait_for_selected(&mut terminal, "a.txt");
     terminal.press(key::RIGHT);
-    terminal.wait_for(
-        "  Ctrl-P Ctrl-N select   → open   Ctrl-B back   Tab next section   y copy   q close",
-    );
+    terminal.wait_for("  Ctrl-P Ctrl-N select   → open   Ctrl-B back   ? keys   y copy   q close");
 }
 
 /// What `y` copies tells which row is selected once all keys before it are done.
@@ -179,6 +177,7 @@ help = ["ctrl+k"]
     );
     let repository = repository();
     let mut terminal = settings.open(&repository.root());
+    terminal.wait_for("→ open   Ctrl-K keys   y copy");
     wait_for_selected(&mut terminal, "a.txt");
     terminal.press(CONTROL_N);
     terminal.press("?");
@@ -210,6 +209,7 @@ fn without_a_key_the_list_of_keys_does_not_open() {
     let settings = Settings::new("[keys]\nhelp = []\n");
     let repository = repository();
     let mut terminal = settings.open(&repository.root());
+    terminal.wait_for("→ open   y copy");
     wait_for_selected(&mut terminal, "a.txt");
     terminal.press("?");
     terminal.press("y");

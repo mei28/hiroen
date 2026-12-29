@@ -185,8 +185,8 @@ the worktree, and git fails instead. This has two costs:
   `toml`, `toml_parser`, `toml_datetime`, `serde_spanned` and `winnow`.
 - `run`, `App::new`, `Theme::new` and `Repository::discover` mean the standard configuration. `run_with`,
   `App::with_keys`, `Theme::with_colors` and `Repository::with_recent_commits` take another one. The tests
-  from before the file call the first four. They pass unchanged, which shows that hiroen without a file is
-  what it was.
+  from before the file call the first four. They passed unchanged when the file came, which showed that
+  hiroen without a file was what it had been.
 - The first mistake in the file is the one that is told. `[colors.dark]` can be far below `[colors]`, so
   hiroen checks all sections and then takes the mistake that is highest up.
 
@@ -238,10 +238,14 @@ the worktree, and git fails instead. This has two costs:
   says `no key`.
 - `Esc` closes the list on the first screen too, where it otherwise closes hiroen.
 - The list has 20 rows, as many as a terminal of 24 lines shows of a page. In a smaller one it scrolls.
+- `? keys` took the place of `Tab next section` in the footer. With both, the standard hints of an opened
+  page take 74 columns. A terminal of 80 columns has 70 for them beside `100%`, so the end of `q close`
+  would be cut. `Tab` is in the list.
 
 ## Where hiroen differs from the HTML mock
 
 - The hints and messages are in English, like the headings. In the mock they were Japanese.
+- The hints name the list of keys and not `Tab`. The mock has no such list.
 - The base branch opens its history, as `main` does in the mock. Any other branch opens its own page,
   the checked-out one too. In the mock the checked-out branch was always `main`.
 - `↑` at the first row scrolls to the text above it. In the mock the start of a long commit message

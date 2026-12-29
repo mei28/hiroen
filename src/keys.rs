@@ -333,7 +333,7 @@ impl Keys {
                 (self.select_label(), "select"),
                 (label(Action::Open), "open"),
                 (back, "back"),
-                (label(Action::NextGroup), "next section"),
+                (label(Action::Help), "keys"),
                 (label(Action::Copy), "copy"),
                 (Some(close), "close"),
             ])
@@ -730,7 +730,7 @@ mod tests {
 
     #[test]
     fn the_footer_shows_the_first_key_of_each_action() {
-        let rest = "   → open   Tab next section   y copy   Esc close";
+        let rest = "   → open   ? keys   y copy   Esc close";
         for (up, down, select) in [
             (
                 &["ctrl+p", "up"][..],
@@ -753,20 +753,17 @@ mod tests {
         assert_eq!(
             standard,
             [
-                "↑↓ select   → open   Tab next section   y copy   Esc close",
-                "↑↓ select   → open   ← back   Tab next section   y copy   q close",
+                "↑↓ select   → open   ? keys   y copy   Esc close",
+                "↑↓ select   → open   ← back   ? keys   y copy   q close",
             ]
         );
         assert_eq!(
             footer(&[("up", &[]), ("down", &[]), ("open", &[]), ("copy", &[])]),
-            [
-                "Tab next section   Esc close",
-                "← back   Tab next section   q close",
-            ]
+            ["? keys   Esc close", "← back   ? keys   q close"]
         );
         // The key that also closes goes back too.
         assert_eq!(
-            footer(&[("back", &[]), ("next_section", &[])]),
+            footer(&[("back", &[]), ("help", &[])]),
             [
                 "↑↓ select   → open   y copy   Esc close",
                 "↑↓ select   → open   Esc back   y copy   q close",
@@ -775,13 +772,42 @@ mod tests {
         assert_eq!(
             footer(&[("back_or_close", &[]), ("close", &["x"])]),
             [
-                "↑↓ select   → open   Tab next section   y copy   x close",
-                "↑↓ select   → open   ← back   Tab next section   y copy   x close",
+                "↑↓ select   → open   ? keys   y copy   x close",
+                "↑↓ select   → open   ← back   ? keys   y copy   x close",
             ]
         );
         assert_eq!(
             footer(&[("back", &[]), ("back_or_close", &[]), ("close", &[])]),
-            ["↑↓ select   → open   Tab next section   y copy   Ctrl-C close"; 2]
+            ["↑↓ select   → open   ? keys   y copy   Ctrl-C close"; 2]
+        );
+    }
+
+    #[test]
+    fn the_footer_names_the_key_that_the_list_of_keys_has() {
+        for (help, hint) in [("ctrl+k", "Ctrl-K keys"), ("tab", "Tab keys")] {
+            assert_eq!(
+                footer(&[("help", &[help, "?"])]),
+                [
+                    format!("↑↓ select   → open   {hint}   y copy   Esc close"),
+                    format!("↑↓ select   → open   ← back   {hint}   y copy   q close"),
+                ]
+            );
+        }
+        // Another action has its only key now.
+        assert_eq!(
+            footer(&[("copy", &["?"])]),
+            [
+                "↑↓ select   → open   ? copy   Esc close",
+                "↑↓ select   → open   ← back   ? copy   q close",
+            ]
+        );
+        // It has taken the only key of `close`.
+        assert_eq!(
+            footer(&[("help", &["q"])]),
+            [
+                "↑↓ select   → open   q keys   y copy   Esc close",
+                "↑↓ select   → open   ← back   q keys   y copy   Ctrl-C close",
+            ]
         );
     }
 

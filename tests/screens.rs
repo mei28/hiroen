@@ -89,7 +89,7 @@ fn the_overview_shows_the_four_sections_in_the_order_of_the_mock() {
       i12-yazi-float  ~/dotfiles/.bonsai/i12-yazi-float ‖ 3 changes  ↑2  4m
       i13-herdrex-trial  ~/dotfiles/.bonsai/i13-herdrex-trial ‖ clean  ↑5  26m
 ───
-  ↑↓ select   → open   Tab next section   y copy   Esc close",
+  ↑↓ select   → open   ? keys   y copy   Esc close",
         ),
     );
 }
@@ -224,7 +224,7 @@ fn a_diff_shows_line_numbers_markers_and_hunks() {
         100,
         "
 ───
-  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+  ↑↓ select   → open   ← back   ? keys   y copy   q close",
     ));
     assert_screen(session.lines(), expected);
 }
@@ -341,7 +341,7 @@ fn a_diverged_worktree_shows_its_changes_above_what_its_branch_shows() {
   CHANGED SINCE MAIN
     A  src/tea.rs ‖ +2 −0
 ───
-  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+  ↑↓ select   → open   ← back   ? keys   y copy   q close",
         ),
     );
 }
@@ -400,7 +400,7 @@ fn a_merged_worktree_says_so_and_shows_its_history_below_its_changes() {
     ● feat(tea): choose the leaves ‖ 07d7601   18h
     ● feat(tea): set out two cups ‖ 1ffd124    3d
 ───
-  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+  ↑↓ select   → open   ← back   ? keys   y copy   q close",
         ),
     );
 }
@@ -429,7 +429,7 @@ fn the_worktree_of_the_base_has_a_heading_above_its_history() {
     ● feat(tea): choose the leaves ‖ 07d7601   18h
     ● feat(tea): set out two cups ‖ 1ffd124    3d
 ───
-  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+  ↑↓ select   → open   ← back   ? keys   y copy   q close",
         ),
     );
     session.press(NextGroup);
@@ -467,7 +467,7 @@ fn the_worktree_hiroen_was_opened_in_opens_like_any_other() {
   CHANGED SINCE MAIN
     A  src/tea.rs ‖ +2 −0
 ───
-  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+  ↑↓ select   → open   ← back   ? keys   y copy   q close",
         ),
     );
 }
@@ -495,7 +495,7 @@ fn a_detached_worktree_is_called_so_and_shows_what_led_to_its_commit() {
   CHANGED SINCE MAIN
     A  src/tea.rs ‖ +2 −0
 ───
-  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+  ↑↓ select   → open   ← back   ? keys   y copy   q close",
         ),
     );
 }
@@ -522,7 +522,7 @@ fn a_worktree_without_changes_keeps_the_heading_and_selects_its_last_commit() {
   CHANGED SINCE MAIN
     A  src/tea.rs ‖ +2 −0
 ───
-  ↑↓ select   → open   ← back   Tab next section   y copy   q close",
+  ↑↓ select   → open   ← back   ? keys   y copy   q close",
         ),
     );
 }
@@ -1392,6 +1392,28 @@ fn a_page_without_anything_to_select_scrolls() {
     assert!(session.lines()[11].contains("FILES 0"));
     session.press(First);
     assert!(session.lines()[2].contains("cut the needless work"));
+}
+
+/// The history is longer than the screen, so the percentage takes a part of the line.
+#[test]
+fn a_terminal_of_80_columns_shows_every_hint_whole() {
+    let mut session = Session::open(World::new(), 80, 24);
+    let mut footers = vec![session.lines().swap_remove(23)];
+    session.press_all([NextGroup, NextGroup, Up, Open]);
+    footers.push(session.lines().swap_remove(23));
+    session.press(Last);
+    footers.push(session.lines().swap_remove(23));
+    session.press(Help);
+    footers.push(session.lines().swap_remove(23));
+    let expected = screen(
+        80,
+        "
+  ↑↓ select   → open   ? keys   y copy   Esc close ‖ 67%
+  ↑↓ select   → open   ← back   ? keys   y copy   q close ‖ 33%
+  ↑↓ select   → open   ← back   ? keys   y copy   q close ‖ 100%
+  ← back   q close",
+    );
+    assert_screen(footers, expected);
 }
 
 /// Actions by their names, each with the keys that the configuration gives it.
