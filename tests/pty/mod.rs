@@ -59,6 +59,26 @@ pub struct Terminal {
 
 impl Terminal {
     pub fn open(directory: &Path, environment: &[(&str, &OsStr)]) -> Self {
+        let command = CommandBuilder::new(env!("CARGO_BIN_EXE_hiroen"));
+        Self::start(command, directory, environment)
+    }
+
+    /// Runs hiroen in a shell, which then writes "ended with" and the status and waits for Enter.
+    ///
+    /// For what hiroen writes last. When the first program of a terminal ends, macOS can drop
+    /// output that nobody has read yet. On a loaded machine it did in 25 of 7200 starts.
+    pub fn open_in_a_shell(directory: &Path, environment: &[(&str, &OsStr)]) -> Self {
+        let script = r#""$0"; printf 'ended with %s' $?; read -r _"#;
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", script, env!("CARGO_BIN_EXE_hiroen")]);
+        Self::start(command, directory, environment)
+    }
+
+    fn start(
+        mut command: CommandBuilder,
+        directory: &Path,
+        environment: &[(&str, &OsStr)],
+    ) -> Self {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -67,7 +87,6 @@ impl Terminal {
                 pixel_height: 0,
             })
             .expect("a pseudo terminal");
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_hiroen"));
         command.cwd(directory);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");

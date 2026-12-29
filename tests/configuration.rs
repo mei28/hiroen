@@ -12,7 +12,7 @@ use std::{
 };
 
 use hiroen::config::{self, Config};
-use pty::{PATIENCE, Terminal, key};
+use pty::{Terminal, key};
 use support::Fixture;
 use tempfile::TempDir;
 
@@ -33,12 +33,15 @@ impl Settings {
 
     /// Starts hiroen in `directory` with this configuration and nothing else of the user's.
     fn open(&self, directory: &Path) -> Terminal {
-        let environment = [
+        Terminal::open(directory, &self.environment())
+    }
+
+    fn environment(&self) -> [(&str, &OsStr); 3] {
+        [
             ("XDG_CONFIG_HOME", self.0.path().as_os_str()),
             ("GIT_CONFIG_GLOBAL", OsStr::new("/dev/null")),
             ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
-        ];
-        Terminal::open(directory, &environment)
+        ]
     }
 }
 
@@ -303,13 +306,12 @@ fn a_file_that_cannot_be_read_ends_hiroen_in_the_same_way() {
 /// All that hiroen writes is the message, so no sequence for the terminal either.
 fn ends_with_only(settings: &Settings, message: &str) {
     let elsewhere = TempDir::new().unwrap();
-    let mut terminal = settings.open(elsewhere.path());
-    let status = terminal.wait_for_exit();
-    // Until the terminal is closed, which is at once.
-    terminal.settle(PATIENCE);
+    let mut terminal = Terminal::open_in_a_shell(elsewhere.path(), &settings.environment());
+    terminal.wait_for("ended with ");
     let written = String::from_utf8_lossy(&terminal.written);
-    assert_eq!(written, format!("hiroen: {message}\r\n"));
-    assert_eq!(status.exit_code(), 1);
+    assert_eq!(written, format!("hiroen: {message}\r\nended with 1"));
+    terminal.press("\n");
+    terminal.wait_for_exit();
 }
 
 const ACTIONS: [&str; 14] = [
