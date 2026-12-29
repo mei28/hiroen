@@ -11,6 +11,8 @@ on:
       - .github/syntax-licenses.rs
       - Cargo.toml
       - Cargo.lock
+      - Formula/hiroen.rb
+      - justfile
 
 permissions:
   contents: read
@@ -44,6 +46,9 @@ jobs:
             runner: ubuntu-24.04-arm
           - target: x86_64-unknown-linux-musl
             runner: ubuntu-24.04
+    # The same in all four, so it does not matter which one sets it last.
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     env:
       TARGET: ${{ matrix.target }}
     steps:
@@ -117,9 +122,58 @@ jobs:
             dist/*.tar.gz.sha256
           if-no-files-found: error
 
+  # The formula with the files of this run, because the release does not exist yet.
+  formula:
+    name: Formula (${{ matrix.runner }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, ubuntu-24.04]
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      TAP: mei28/hiroen-trial
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files/v${{ needs.build.outputs.version }}
+          merge-multiple: true
+
+      # The Linux image has Homebrew, but not on PATH.
+      - name: Find Homebrew
+        if: runner.os == 'Linux'
+        run: echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+
+      - name: Write the formula into a tap of its own
+        run: |
+          brew install just
+          just formula "$VERSION" "file://$PWD/files"
+          brew tap-new --no-git "$TAP"
+          cp Formula/hiroen.rb "$(brew --repository "$TAP")/Formula/"
+          # Homebrew loads nothing from a tap that is not its own before somebody trusts it.
+          brew trust --formula "$TAP/hiroen"
+
+      - name: Audit
+        run: brew audit --strict --formula "$TAP/hiroen"
+
+      - name: Install
+        run: |
+          brew install --formula "$TAP/hiroen"
+          ls "$(brew --prefix "$TAP/hiroen")" "$(brew --prefix "$TAP/hiroen")/licenses"
+
+      - name: Test
+        run: brew test "$TAP/hiroen"
+
   publish:
     name: Publish
-    needs: build
+    needs: [build, formula]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
