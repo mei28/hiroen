@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # A trial of the build, without the release, when a change could break it.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - Cargo.toml
+      - Cargo.lock
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. The run of a tag is never cancelled, because
+# it could stop in the middle of the release.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Named here, bash also stops on a failure in a pipe. The default shell does not.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # musl, because the file is then static and runs on any distribution.
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-26
+          - target: x86_64-apple-darwin
+            runner: macos-26-intel
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      # The actions are pinned to commits, because a tag can be moved to other code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # cargo pkgid ends in #0.1.0 or #hiroen@0.1.0, depending on the name of the folder.
+      - name: Read the version
+        id: version
+        run: |
+          pkgid=$(cargo pkgid)
+          echo "version=${pkgid##*[#@]}" >> "$GITHUB_OUTPUT"
+
+      - name: Compare the tag with the version in Cargo.toml
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "The tag is $GITHUB_REF_NAME, but Cargo.toml has $VERSION" >&2
+            exit 1
+          fi
+
+      # The runners have rustup and a stable Rust, but only the target of their own system.
+      - name: Build
+        run: |
+          rustup target add "$TARGET"
+          cargo build --release --locked --target "$TARGET"
+
+      - name: Pack
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          name="hiroen-$VERSION-$TARGET"
+          mkdir -p "dist/$name"
+          cp "target/$TARGET/release/hiroen" LICENSE "dist/$name/"
+          cd dist
+          # Without these two, tar on macOS also packs hidden ._ files and the attributes of the runner.
+          COPYFILE_DISABLE=1 tar --no-xattrs -czf "$name.tar.gz" "$name"
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+
+      # The file from the archive, without Rust or Nix on PATH, as a user would have it.
+      - name: Check the archive
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          name="hiroen-$VERSION-$TARGET"
+          fresh=$(mktemp -d)
+          tar -xzf "dist/$name.tar.gz" -C "$fresh"
+          hiroen="$fresh/$name/hiroen"
+          file "$hiroen"
+          version=$(env -i PATH=/usr/bin:/bin "$hiroen" --version)
+          echo "$version"
+          if [ "$version" != "hiroen $VERSION" ]; then
+            echo "Expected hiroen $VERSION" >&2
+            exit 1
+          fi
+          env -i PATH=/usr/bin:/bin "$hiroen" --help
+          wc -c "dist/$name.tar.gz"
+          cat "dist/$name.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The only job that can write to the repository. It runs no code from it.
+    permissions:
+      contents: write # to create the release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
