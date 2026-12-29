@@ -39,8 +39,9 @@ CPU time (user + system) of the reads of one refresh, median of 12 runs, one rig
 At one refresh every 5 seconds, 61 ms is 1.2% of a core and 30 ms is 0.6%. The target is 1%. So the
 second group runs only when HEAD or another ref differs from the last refresh.
 
-The wait before the next refresh is the larger of 5 seconds and 100 times the CPU time of the last
-one. On ketcher that is about 25 seconds.
+The wait before the next refresh is the larger of the interval and 100 times the CPU time of the last
+one. The interval is 5 seconds unless the configuration file sets another one. On ketcher the wait is about
+25 seconds.
 
 In the running program git rests between two refreshes and then needs about three times the CPU time (see
 [What it costs](#what-it-costs)). There one refresh of the overview on dotfiles took 99 to 102 ms on
@@ -169,10 +170,10 @@ the worktree, and git fails instead. This has two costs:
 - `Ctrl-C` is not part of the table of keys, so no file can leave hiroen without a key that closes it.
 - Shift with an arrow or a page key does what the key does alone, as it did before there was a file. It is
   a key of its own only when the file names it.
-- Only a file that is not there means the standard keys. A file that cannot be read is an error, and so is a
-  link that leads to nothing, for the file and for the folder `hiroen` it is in. Such a file is often a link
-  into a repository of settings, and after a move hiroen would otherwise start with the standard keys and
-  not say why.
+- Only a file that is not there means the standard settings. A file that cannot be read is an error, and so
+  is a link that leads to nothing, for the file and for the folder `hiroen` it is in. Such a file is often a
+  link into a repository of settings, and after a move hiroen would otherwise start with the standard
+  settings and not say why.
 - What is above that folder is not about hiroen. Where the folder cannot be seen, there is no file: with
   `HOME=/dev/null`, as services have it, or in the home of another person, as after `sudo -u`. hiroen started
   there before it had a file, and it still does.
@@ -182,9 +183,45 @@ the worktree, and git fails instead. This has two costs:
 - The file is read with the crate `toml`, without its support for serde. hiroen goes through the parsed
   table itself, so it decides which mistake comes first and what the message says. This adds five crates:
   `toml`, `toml_parser`, `toml_datetime`, `serde_spanned` and `winnow`.
-- `run` and `App::new` mean the standard configuration, and `run_with` and `App::with_hints` take another
-  one. The tests from before the file call the first two. They pass unchanged, which shows that the
-  standard keys and the footer are what they were.
+- `run`, `App::new`, `Theme::new` and `Repository::discover` mean the standard configuration. `run_with`,
+  `App::with_hints`, `Theme::with_colors` and `Repository::with_recent_commits` take another one. The tests
+  from before the file call the first four. They pass unchanged, which shows that hiroen without a file is
+  what it was.
+- The first mistake in the file is the one that is told. `[colors.dark]` can be far below `[colors]`, so
+  hiroen checks all sections and then takes the mistake that is highest up.
+
+### Colors
+
+- The 28 parts have the names of what is on the screen, so that `added` is the text and `added_background`
+  the line behind it. One table in `src/theme.rs` has the names, the parts and the standard colors.
+- Each of the 16 colors has one name. The names are those of the palette, `black` to `white`, and the same
+  after `bright_`. Other words for the same color, such as `gray`, are refused with the list of names.
+- `[colors.dark]` and `[colors.light]` exist because a terminal can switch between two themes, and one RGB
+  color seldom suits both. The terminal is dark when it reports a background darker than its foreground. The
+  selected row was already mixed by this rule, and both uses now share one function.
+- Until the terminal has reported both colors, only `[colors]` applies. An answer that comes after the first
+  frame changes the colors on the screen.
+- Where a terminal does not show RGB, an RGB color counts as not set. A file can then have an RGB color in
+  `[colors.dark]` and a number for all other cases in `[colors]`.
+- hiroen asks a terminal without RGB for its colors only when the file has a color for one background. It
+  could not choose between the two sections otherwise. The first frame waits for the answer for at most
+  200 ms, as it does with RGB.
+- Each background is set, mixed or missing on its own. Without its own background, a selected line of a diff
+  takes that of the selected row, so that the selection can always be seen.
+- With `NO_COLOR`, hiroen checks the file and then drops its colors. crossterm would write none of them, and
+  a background for the selected row would only take the place of the reverse video that hiroen asks for.
+- A file that sets a standard color is equal to one that does not name it. The test that compares the README
+  with the program needs this.
+
+### Commits and interval
+
+- `commits` ends at 100, because the row below the commits opens all of them. It starts at 1, because a
+  detached HEAD gets its name from the first commit in the list.
+- `interval` can make hiroen read less often and never raises its share of a core above about 1%. Below the
+  standard it does little: one refresh of a repository with a single commit took about 90 ms of CPU time on
+  2026-12-29, so hiroen waited about 9 seconds with an interval of 1 as with the standard one. Left alone for
+  90 seconds on dotfiles, it used 0.96% of a core with 1 second and 1.00% with the standard.
+- `interval` ends at an hour. The limit catches a number that was meant as milliseconds, such as 5000.
 
 ## Where hiroen differs from the HTML mock
 

@@ -12,7 +12,8 @@ One screen lists, from top to bottom:
 
 - **Changes**: every file that differs from the last commit, new files included. A small dot marks
   what is staged.
-- **Commits**: the newest 8 of the current branch. The row below them opens the whole history.
+- **Commits**: the newest 8 of the current branch, or as many as the [configuration](#configuration) says.
+  The row below them opens the whole history.
 - **Branches**: how far each is from the base branch, or that it is merged.
 - **Worktrees**: branch, number of changes, distance from the base branch, age of the last commit.
 
@@ -97,23 +98,84 @@ status 1.
 ## Configuration
 
 hiroen reads `~/.config/hiroen/config.toml` when it starts, on macOS as well as on Linux. If
-`XDG_CONFIG_HOME` is set, it reads `$XDG_CONFIG_HOME/hiroen/config.toml` instead. Without the file, the
-standard keys apply.
+`XDG_CONFIG_HOME` is set, it reads `$XDG_CONFIG_HOME/hiroen/config.toml` instead. What the file does not
+name stays as it is without a file.
 
-This file adds `ctrl+n` and `ctrl+p`:
+This file adds two keys, sets two colors, lists more commits and refreshes less often:
 
 ```toml
 [keys]
 down = ["down", "j", "ctrl+n"]
 up = ["up", "k", "ctrl+p"]
+
+[colors]
+heading = "#d9a93c"
+
+[colors.dark]                       # only on a dark background
+selection_background = "#333333"
+
+[overview]
+commits = 12
+
+[refresh]
+interval = 10
 ```
+
+With a mistake in the file, hiroen does not start. It prints the file, the line and the reason:
+
+```
+hiroen: /home/you/.config/hiroen/config.toml:2: "ctrl+j" and "enter" are the same key in a terminal, write "enter"
+```
+
+### Setting keys
 
 An action in the file has the keys of its line and no others, so repeat the standard keys that you want to
 keep. An action that is not in the file keeps its standard keys, except those that the file gives to
 another action. An empty list, as in `refresh = []`, leaves an action without a key. The hints at the
 bottom of the screen show the first key of each action.
 
-These are all the actions, with their standard keys:
+A key is one character, or one of `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`,
+`backspace`, `pageup` and `pagedown`. `ctrl+`, `alt+` and `shift+` can stand in front of it. For what
+Shift types, write the character: `G` and `?`, not `shift+g` and `shift+/`. On macOS, `alt+` works only in
+a terminal that sends Option as Alt.
+
+A terminal sends the same for some keys, such as `ctrl+j` and `enter`, and sends others in a form that
+hiroen cannot read, such as `ctrl+space`. hiroen refuses them, and names the key to write if there is one.
+It also refuses a key that the file gives twice.
+
+`Ctrl-C` always closes hiroen, and the file cannot change that.
+
+### Setting colors
+
+A color is written in one of three ways:
+
+- A name: `"black"`, `"red"`, `"green"`, `"yellow"`, `"blue"`, `"magenta"`, `"cyan"` or `"white"`, or one of
+  these with `bright_` in front. These are the 16 colors of your terminal.
+- A number from 0 to 255, without quotes: a color of the terminal's palette. 0 to 15 are the 16 colors with
+  a name.
+- `"#rrggbb"`, with six hexadecimal digits: an RGB color. It counts only where `COLORTERM` is `truecolor` or
+  `24bit`. Elsewhere hiroen acts as if the line were not there.
+
+`[colors]` applies on every background. `[colors.dark]` applies only where the terminal's background is
+darker than its text, and `[colors.light]` only where it is not. Both come before `[colors]`. hiroen asks
+the terminal for the two colors that decide this. Without an answer, only `[colors]` applies.
+
+The file changes the color and nothing else: headings stay bold, and the frame stays dimmed. A background
+that the file sets with a name or a number also shows where hiroen [mixes none](#colors).
+
+### Commits and refresh
+
+`commits` is the number of commits on the first screen, from 1 to 100. The row below them opens the whole
+history.
+
+`interval` is the time between two refreshes in whole seconds, from 1 to 3600. hiroen waits at least this
+long, and longer where that keeps it near 1% of one core, whatever the file says. [Refresh](#refresh) has
+the rule. On a MacBook Air (M2) that takes about 9 seconds even in a repository with a single commit, so a
+smaller number changes little there, and a larger one is kept.
+
+### All settings
+
+This is the standard configuration:
 
 ```toml
 [keys]
@@ -131,24 +193,47 @@ back_or_close = ["esc"]             # closes hiroen on the first screen
 close = ["q"]
 copy = ["y"]
 refresh = ["r"]
+
+[colors]
+dim = "bright_black"                # counts, folders, ages, the hints at the bottom
+heading = "yellow"                  # CHANGES, COMMITS and the other headings
+hunk = "cyan"                       # the line above each hunk of a diff
+frame = "bright_black"              # the two rules, and the brackets around a branch or tag
+selection_bar = "red"               # the bar beside the selected row
+line_number = "bright_black"
+added = "green"                     # added files and lines, and commits ahead
+removed = "red"                     # deleted files and removed lines
+modified = "blue"                   # the M beside a file
+renamed = "magenta"                 # the R beside a file
+staged = "cyan"                     # the dot beside a staged file
+merge_commit = "magenta"            # the ◆ beside a merge commit
+current = "green"                   # the branch and the worktree you are in
+local_branch = "green"              # a branch in brackets beside a commit
+remote_branch = "blue"              # the same for a branch such as origin/main
+tag = "yellow"                      # the same for a tag
+error = "red"                       # a message of git, or a worktree whose folder is gone
+syntax_comment = "bright_black"     # the code in a diff, from here on
+syntax_string = "green"
+syntax_type = "yellow"
+syntax_function = "blue"
+syntax_keyword = "magenta"
+syntax_constant = "cyan"
+
+# The five backgrounds have no fixed standard: hiroen mixes them from the colors of your terminal.
+# These are examples for a dark one.
+# [colors.dark]
+# selection_background = "#3a3230"      # the selected row, or its line number on a + or - line
+# added_background = "#22301d"          # an added line of a diff
+# removed_background = "#3a2020"        # a removed line
+# added_words_background = "#3d5a30"    # the changed words in an added line
+# removed_words_background = "#6e2c2a"  # the changed words in a removed line
+
+[overview]
+commits = 8
+
+[refresh]
+interval = 5                        # seconds, at least
 ```
-
-A key is one character, or one of `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`,
-`backspace`, `pageup` and `pagedown`. `ctrl+`, `alt+` and `shift+` can stand in front of it. For what
-Shift types, write the character: `G` and `?`, not `shift+g` and `shift+/`. On macOS, `alt+` works only in
-a terminal that sends Option as Alt.
-
-A terminal sends the same for some keys, such as `ctrl+j` and `enter`, and sends others in a form that
-hiroen cannot read, such as `ctrl+space`. hiroen refuses them, and names the key to write if there is one.
-It also refuses a key that the file gives twice.
-
-With a mistake in the file, hiroen does not start. It prints the file, the line and the reason:
-
-```
-hiroen: /home/you/.config/hiroen/config.toml:2: "ctrl+j" and "enter" are the same key in a terminal, write "enter"
-```
-
-`Ctrl-C` always closes hiroen, and the file cannot change that.
 
 ## Rex
 
@@ -199,11 +284,12 @@ the work tree would be wrong without them.
 
 ## Refresh
 
-hiroen reads when it opens and then every 5 seconds, or less often where reading costs more: it waits
-at least 100 times the CPU time of the last refresh, to stay near 1% of one core. A page that is open
-is read as well, so the wait is longer there. In a repository of 1339 commits on a MacBook Air (M2) it
-was about 10 seconds on the first screen and 19 to 35 on the page of a worktree. `r` reads at once.
-hiroen does not watch the file system.
+hiroen reads when it opens and then every 5 seconds, or at the interval of the
+[configuration](#commits-and-refresh). Where reading costs more, it reads less often: it waits at least
+100 times the CPU time of the last refresh, to stay near 1% of one core. A page that is open is read as
+well, so the wait is longer there. In a repository of 1339 commits on a MacBook Air (M2) it was about 10
+seconds on the first screen and 19 to 35 on the page of a worktree. `r` reads at once. hiroen does not
+watch the file system.
 
 ## Colors
 
@@ -211,6 +297,9 @@ Text uses the 16 colors of your terminal. The backgrounds of a diff and of the s
 from the terminal's own colors, which hiroen asks for when it starts. If the terminal does not answer,
 `COLORTERM` is not `truecolor` or `24bit`, or `NO_COLOR` is set, hiroen mixes none: the selected row is in
 reverse video and changed words are underlined. After a switch between light and dark, open hiroen again.
+
+The [configuration](#setting-colors) can give each kind of text and each background another color. With
+`NO_COLOR` set, hiroen leaves those out too.
 
 The film at the top was recorded in a theme with few colors. This is the first screen in another theme:
 
@@ -230,8 +319,7 @@ The film at the top was recorded in a theme with few colors. This is the first s
   variables that could redirect git or make it write a trace.
 - A repository whose `core.worktree` names a folder below the one that holds `.git` shows git's error.
 - In a partial clone, a commit whose files were never fetched shows git's error.
-- The configuration sets the keys and nothing else: not the mouse, the colors, the number of commits on
-  the first screen or the time between two refreshes.
+- The configuration does not set the mouse. hiroen reads it when it starts, so a change needs a new start.
 - Several repositories on one screen and the history as a graph are planned but not there yet.
 
 ## Development

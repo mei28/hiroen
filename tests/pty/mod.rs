@@ -127,6 +127,18 @@ impl Terminal {
         }
     }
 
+    /// A terminal that says nothing about its colors before [`Self::report_colors`].
+    pub fn open_silent(directory: &Path, environment: &[(&str, &OsStr)]) -> Self {
+        let mut terminal = Self::open(directory, environment);
+        terminal.answered = true;
+        terminal
+    }
+
+    /// The answer that [`Self::open`] gives when hiroen asks.
+    pub fn report_colors(&mut self) {
+        self.press(COLOR_REPLY);
+    }
+
     /// Reads output until `ready` accepts the screen. Returns the moment it did.
     pub fn wait_until(&mut self, what: &str, ready: impl Fn(&str) -> bool) -> Instant {
         let deadline = Instant::now() + PATIENCE;
@@ -210,6 +222,31 @@ impl Terminal {
                     .is_some_and(|cell| !cell.contents().trim().is_empty())
             })
             .expect("a filled cell")
+    }
+
+    /// The cell in which `text` begins, in a row without wide characters.
+    pub fn cell(&self, text: &str) -> vt100::Cell {
+        let screen = self.screen.screen();
+        let place = (0..ROWS).find_map(|row| {
+            let line = screen.contents_between(row, 0, row, COLUMNS);
+            let (before, _) = line.split_once(text)?;
+            Some((row, before.chars().count() as u16))
+        });
+        let (row, column) = place.unwrap_or_else(|| panic!("no {text}:\n{}", self.text()));
+        screen.cell(row, column).expect("a cell").clone()
+    }
+
+    /// Waits until `text`, which is on the screen already, has this color.
+    pub fn wait_for_color(&mut self, text: &str, color: vt100::Color) {
+        let deadline = Instant::now() + PATIENCE;
+        while self.cell(text).fgcolor() != color {
+            let found = self.cell(text).fgcolor();
+            assert!(
+                Instant::now() < deadline,
+                "{text} is {found:?}, not {color:?}"
+            );
+            self.settle(Duration::from_millis(20));
+        }
     }
 
     /// The row marked as selected.

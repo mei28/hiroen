@@ -14,6 +14,7 @@ use hiroen::{
     run::{Setup, run_with},
     terminal::Screen,
     text,
+    theme::Colors,
 };
 
 const HELP: &str = "\
@@ -25,7 +26,8 @@ Usage: hiroen [DIR]
   -h, --help     print this help
   -V, --version  print the version
 
-The keys can be set in ~/.config/hiroen/config.toml, or $XDG_CONFIG_HOME/hiroen/config.toml.
+~/.config/hiroen/config.toml, or $XDG_CONFIG_HOME/hiroen/config.toml, can set the keys, the
+colors, the number of commits on the first screen and the time between two refreshes.
 ";
 
 enum Command {
@@ -86,10 +88,13 @@ fn show(directory: PathBuf) -> Result<(), Box<dyn Error>> {
         return Err("start hiroen in a terminal".into());
     }
     let home = env::var_os("HOME").map(PathBuf::from);
-    let config = match config::path(env::var_os("XDG_CONFIG_HOME"), home.as_deref()) {
+    let mut config = match config::path(env::var_os("XDG_CONFIG_HOME"), home.as_deref()) {
         Some(path) => config::read(&path)?,
         None => Config::default(),
     };
+    if no_color() {
+        config.colors = Colors::default();
+    }
     let repository = Repository::discover(&directory)?.with_recent_commits(config.recent_commits);
     let top_level = repository.top_level();
     let name = top_level.file_name().unwrap_or(top_level.as_os_str());
@@ -105,9 +110,13 @@ fn show(directory: PathBuf) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// The terminal shows RGB, and crossterm will write it: it writes no color under NO_COLOR.
+/// The terminal shows RGB, and crossterm will write it.
 fn shows_rgb() -> bool {
-    let is_set = |name| env::var_os(name).is_some_and(|value| !value.is_empty());
     let depth = env::var("COLORTERM");
-    matches!(depth.as_deref(), Ok("truecolor" | "24bit")) && !is_set("NO_COLOR")
+    matches!(depth.as_deref(), Ok("truecolor" | "24bit")) && !no_color()
+}
+
+/// crossterm writes no color then.
+fn no_color() -> bool {
+    env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
 }

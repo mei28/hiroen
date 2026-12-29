@@ -34,7 +34,7 @@ use crate::{
         Reader, Screen,
         input::{Input, Parser, Slot},
     },
-    theme::{Palette, Theme},
+    theme::{Colors, Palette, Theme},
     ui,
 };
 
@@ -158,6 +158,8 @@ struct Session<A> {
     parser: Parser,
     escape_until: Option<Instant>,
     shows_rgb: bool,
+    /// Those of the configuration.
+    colors: Colors,
     palette: Palette,
     theme: Theme,
     /// Until then the first frame waits for the terminal's colors.
@@ -192,7 +194,7 @@ where
     ) -> io::Result<Self> {
         let now = now();
         let mut colors_until = None;
-        if setup.shows_rgb {
+        if setup.shows_rgb || config.colors.need_the_background() {
             screen.ask_for_colors()?;
             colors_until = Some(now.instant + COLORS_TAKE_AT_MOST);
         }
@@ -205,7 +207,8 @@ where
             parser: Parser::default(),
             escape_until: None,
             shows_rgb: setup.shows_rgb,
-            theme: Theme::new(&palette, setup.shows_rgb),
+            theme: Theme::with_colors(&palette, setup.shows_rgb, &config.colors),
+            colors: config.colors,
             palette,
             colors_until,
             refreshes: Refreshes::Next(now.instant),
@@ -283,7 +286,7 @@ where
                     Slot::Foreground => self.palette.foreground = Some(rgb),
                     Slot::Background => self.palette.background = Some(rgb),
                 }
-                self.theme = Theme::new(&self.palette, self.shows_rgb);
+                self.theme = Theme::with_colors(&self.palette, self.shows_rgb, &self.colors);
                 None
             }
         };
@@ -429,6 +432,25 @@ mod tests {
             assert_eq!(
                 rest_after(Duration::from_millis(cpu)),
                 Duration::from_millis(rest)
+            );
+        }
+    }
+
+    #[test]
+    fn a_short_interval_is_kept_only_by_a_cheap_refresh() {
+        for (interval, cpu, rest) in [
+            (1, 10, 1_000),
+            (1, 11, 1_100),
+            (1, 60, 6_000),
+            (60, 60, 60_000),
+            (60, 2_000, 200_000),
+            (3_600, 2_000, 3_600_000),
+        ] {
+            let interval = Duration::from_secs(interval);
+            assert_eq!(
+                super::rest_after(interval, Duration::from_millis(cpu)),
+                Duration::from_millis(rest),
+                "{interval:?} and {cpu} ms"
             );
         }
     }

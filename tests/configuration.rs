@@ -9,12 +9,14 @@ use std::{
     fs,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use hiroen::config::{self, Config};
 use pty::{Terminal, key};
 use support::Fixture;
 use tempfile::TempDir;
+use vt100::Color;
 
 /// A folder for `XDG_CONFIG_HOME`.
 struct Settings(TempDir);
@@ -160,6 +162,153 @@ fn control_c_closes_hiroen_when_no_other_key_does() {
     assert!(terminal.wait_for_exit().success());
 }
 
+/// A color for both backgrounds, an RGB color, and one color for each.
+const COLORS: &str = r##"
+[colors]
+heading = "#d9a93c"
+selection_background = 24
+error = "bright_red"
+
+[colors.dark]
+added = 114
+
+[colors.light]
+added = 22
+"##;
+
+#[test]
+fn colors_of_the_file_are_on_the_screen() {
+    let settings = Settings::new(COLORS);
+    let repository = repository();
+    let mut terminal = settings.open(&repository.root());
+    wait_for_selected(&mut terminal, "a.txt");
+    let heading = terminal.cell("CHANGES");
+    assert_eq!(heading.fgcolor(), Color::Rgb(0xd9, 0xa9, 0x3c));
+    assert!(heading.bold(), "only the color changes");
+    let added = terminal.cell("+1");
+    assert_eq!(added.fgcolor(), Color::Idx(114), "the background is dark");
+    assert_eq!(added.bgcolor(), Color::Idx(24), "the row is selected");
+    assert_eq!(
+        terminal.cell("[main]").fgcolor(),
+        Color::Idx(8),
+        "not in the file"
+    );
+}
+
+/// Dark text on a light background, and nothing about the 16 colors.
+const LIGHT: &str = "\x1b]10;rgb:1a1a/1a1a/1a1a\x1b\\\x1b]11;rgb:fafa/fafa/f5f5\x1b\\\x1b[?62;22c";
+
+#[test]
+fn colors_for_one_background_come_with_the_answer_of_the_terminal() {
+    let settings = Settings::new(COLORS);
+    let repository = repository();
+    for (is_light, color) in [(false, 114), (true, 22)] {
+        let mut terminal = Terminal::open_silent(&repository.root(), &settings.environment());
+        wait_for_selected(&mut terminal, "a.txt");
+        let before = terminal.cell("+1");
+        assert_eq!(before.fgcolor(), Color::Idx(2), "nothing is known yet");
+        assert_eq!(before.bgcolor(), Color::Idx(24), "this one is for both");
+        if is_light {
+            terminal.press(LIGHT);
+        } else {
+            terminal.report_colors();
+        }
+        terminal.wait_for_color("+1", Color::Idx(color));
+    }
+}
+
+/// The question for the background, which comes after those for the other colors.
+const QUESTION: &str = "\x1b]11;?";
+
+/// Such a terminal shows 256 colors and no RGB.
+#[test]
+fn without_rgb_the_terminal_is_asked_for_its_colors_only_when_the_file_depends_on_them() {
+    let repository = repository();
+    for (content, is_asked, color) in [
+        ("", false, 2),
+        ("[colors]\nadded = 28\n", false, 28),
+        ("[colors.light]\n", false, 2),
+        ("[colors.light]\nadded = 22\n", true, 2),
+        ("[colors.dark]\nadded = 114\n", true, 114),
+        ("[colors.dark]\nadded = '#87d787'\n", true, 2),
+    ] {
+        let settings = Settings::new(content);
+        let mut environment = settings.environment().to_vec();
+        environment.push(("COLORTERM", OsStr::new("")));
+        let mut terminal = Terminal::open(&repository.root(), &environment);
+        wait_for_selected(&mut terminal, "a.txt");
+        let written = String::from_utf8_lossy(&terminal.written);
+        assert_eq!(written.contains(QUESTION), is_asked, "{content}");
+        terminal.wait_for_color("+1", Color::Idx(color));
+        let selected = terminal.cell("a.txt");
+        assert!(selected.inverse(), "no background is mixed: {content}");
+    }
+}
+
+/// crossterm writes no color then, so a selection that the file sets would not be seen. Without one
+/// hiroen asks for reverse video. The screen does not show that: for each color it leaves out,
+/// crossterm writes a sequence that ends the reverse video too.
+#[test]
+fn no_color_leaves_out_the_colors_of_the_file() {
+    let settings = Settings::new(COLORS);
+    let mut environment = settings.environment().to_vec();
+    environment.push(("NO_COLOR", OsStr::new("1")));
+    let repository = repository();
+    let mut terminal = Terminal::open(&repository.root(), &environment);
+    wait_for_selected(&mut terminal, "a.txt");
+    let written = String::from_utf8_lossy(&terminal.written);
+    assert!(!written.contains(QUESTION), "no color depends on it");
+    let (before, _) = written.split_once('▎').unwrap();
+    let (_, style) = before.rsplit_once('H').unwrap();
+    assert!(style.contains("\x1b[7m"), "the selected row has {style:?}");
+}
+
+#[test]
+fn the_first_screen_lists_as_many_commits_as_the_file_says() {
+    let repository = Fixture::new();
+    for number in 10..=19 {
+        repository.commit(&format!("feat: step {number}"));
+    }
+    for (commits, first, missing) in [(3, "step 17", "step 16"), (9, "step 11", "step 10")] {
+        let settings = Settings::new(format!("[overview]\ncommits = {commits}\n"));
+        let mut terminal = settings.open(&repository.root());
+        terminal.wait_for("all 10 commits");
+        let page = terminal.text();
+        assert!(page.contains("step 19") && page.contains(first), "{page}");
+        // The branch below shows the subject of the newest commit only.
+        assert!(!page.contains(missing), "{page}");
+    }
+}
+
+/// A second hiroen has the standard interval and tells when that is over. How long it takes
+/// depends on the machine, because hiroen waits longer after a refresh that cost more.
+#[test]
+fn a_long_interval_delays_the_next_refresh() {
+    let repository = repository();
+    let open = |content| {
+        // The folder is gone after this block, and hiroen has read the file by then.
+        let settings = Settings::new(content);
+        let mut terminal = settings.open(&repository.root());
+        wait_for_selected(&mut terminal, "a.txt");
+        // The first refresh of a program that was just built costs more than all others.
+        terminal.press("r");
+        terminal.wait_for("Refreshed");
+        terminal
+    };
+    let mut rare = open("[refresh]\ninterval = 3600\n");
+    let mut standard = open("");
+    repository.write("later.txt", "one line\n");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !standard.text().contains("later.txt") {
+        assert!(Instant::now() < deadline, "no refresh after a minute");
+        standard.settle(Duration::from_millis(100));
+    }
+    rare.settle(Duration::from_secs(3));
+    assert!(!rare.text().contains("later.txt"), "{}", rare.text());
+    rare.press("r");
+    rare.wait_for("later.txt");
+}
+
 /// Files with a mistake, its line and what hiroen says about it.
 const MISTAKES: &[(&[u8], usize, &str)] = &[
     // The parser of TOML finds these, and its words are used.
@@ -187,7 +336,7 @@ const MISTAKES: &[(&[u8], usize, &str)] = &[
     (
         b"[keys]\n\n[key]\n",
         3,
-        r#"hiroen has no section "key", only keys"#,
+        r#"hiroen has no section "key", only keys, colors, overview, refresh"#,
     ),
     (
         b"[keys]\ndown = []\nopne = [\"o\"]\n",
@@ -266,6 +415,204 @@ const MISTAKES: &[(&[u8], usize, &str)] = &[
         3,
         r#""alt+ctrl+n" is already a key of up"#,
     ),
+    (
+        b"[colors]\nadded = 2\nadd = 2\n",
+        3,
+        "hiroen has no color for \"add\", only for dim, heading, hunk, frame, selection_bar, line_number, \
+         added, removed, modified, renamed, staged, merge_commit, current, local_branch, remote_branch, \
+         tag, error, syntax_comment, syntax_string, syntax_type, syntax_function, syntax_keyword, \
+         syntax_constant, selection_background, added_background, removed_background, \
+         added_words_background, removed_words_background, and the sections dark and light",
+    ),
+    (
+        b"[colors.dark]\nlight = 2\n",
+        2,
+        "hiroen has no color for \"light\", only for dim, heading, hunk, frame, selection_bar, line_number, \
+         added, removed, modified, renamed, staged, merge_commit, current, local_branch, remote_branch, \
+         tag, error, syntax_comment, syntax_string, syntax_type, syntax_function, syntax_keyword, \
+         syntax_constant, selection_background, added_background, removed_background, \
+         added_words_background, removed_words_background",
+    ),
+    (
+        b"[colors]\nadded = \"red\"\nremoved = \"grean\"\n",
+        3,
+        "hiroen does not know the color \"grean\". It knows black, red, green, yellow, blue, magenta, cyan, \
+         white, each also after bright_, the numbers 0 to 255 without quotes, and \"#rrggbb\" with six \
+         hexadecimal digits",
+    ),
+    (
+        b"[colors]\nadded = 255\nremoved = 256\n",
+        3,
+        "hiroen does not know the color 256. It knows black, red, green, yellow, blue, magenta, cyan, \
+         white, each also after bright_, the numbers 0 to 255 without quotes, and \"#rrggbb\" with six \
+         hexadecimal digits",
+    ),
+    (
+        b"[colors.light]\nadded = -1\n",
+        2,
+        "hiroen does not know the color -1. It knows black, red, green, yellow, blue, magenta, cyan, \
+         white, each also after bright_, the numbers 0 to 255 without quotes, and \"#rrggbb\" with six \
+         hexadecimal digits",
+    ),
+    (
+        b"[colors]\nadded = 0x1ff\n",
+        2,
+        "hiroen does not know the color 0x1ff. It knows black, red, green, yellow, blue, magenta, cyan, \
+         white, each also after bright_, the numbers 0 to 255 without quotes, and \"#rrggbb\" with six \
+         hexadecimal digits",
+    ),
+    (
+        b"[colors]\nadded = 99999999999999999999\n",
+        2,
+        "hiroen does not know the color 99999999999999999999. It knows black, red, green, yellow, blue, magenta, cyan, \
+         white, each also after bright_, the numbers 0 to 255 without quotes, and \"#rrggbb\" with six \
+         hexadecimal digits",
+    ),
+    (
+        b"[colors]\ntag = \"#33333\"\n",
+        2,
+        "hiroen does not know the color \"#33333\". It knows black, red, green, yellow, blue, magenta, cyan, \
+         white, each also after bright_, the numbers 0 to 255 without quotes, and \"#rrggbb\" with six \
+         hexadecimal digits",
+    ),
+    (
+        b"[colors]\ntag = \"28\"\n",
+        2,
+        "hiroen does not know the color \"28\". It knows black, red, green, yellow, blue, magenta, cyan, \
+         white, each also after bright_, the numbers 0 to 255 without quotes, and \"#rrggbb\" with six \
+         hexadecimal digits",
+    ),
+    (
+        b"[colors]\nadded = [\"red\"]\n",
+        2,
+        r##"a color has to be a name, a number or six digits, such as "green", 28 or "#8dba74""##,
+    ),
+    (
+        b"colors = \"red\"\n",
+        1,
+        "colors has to be a section, write [colors] and the colors below it",
+    ),
+    (
+        b"[colors]\nadded = 2\ndark = \"#333333\"\n",
+        3,
+        "colors.dark has to be a section, write [colors.dark] and the colors below it",
+    ),
+    (
+        b"[[overview]]\ncommits = 12\n",
+        1,
+        "overview has to be a section, write [overview] and the settings below it",
+    ),
+    (
+        b"\nrefresh = 10\n",
+        2,
+        "refresh has to be a section, write [refresh] and the settings below it",
+    ),
+    (
+        b"[overview]\ncommits = 12\ncommit = 12\n",
+        3,
+        r#"hiroen has no setting "commit" in overview, only commits"#,
+    ),
+    (
+        b"[refresh]\nevery = 10\n",
+        2,
+        r#"hiroen has no setting "every" in refresh, only interval"#,
+    ),
+    (
+        b"[overview]\ncommits = \"12\"\n",
+        2,
+        "commits has to be a whole number from 1 to 100, without quotes",
+    ),
+    (
+        b"[overview]\ncommits = 1.5\n",
+        2,
+        "commits has to be a whole number from 1 to 100, without quotes",
+    ),
+    (
+        b"[overview]\ncommits = 0\n",
+        2,
+        "commits has to be a whole number from 1 to 100, without quotes",
+    ),
+    (
+        b"[overview]\ncommits = 101\n",
+        2,
+        "commits has to be a whole number from 1 to 100, without quotes",
+    ),
+    (
+        b"[overview]\ncommits = -1\n",
+        2,
+        "commits has to be a whole number from 1 to 100, without quotes",
+    ),
+    (
+        b"[overview]\ncommits = 99999999999999999999\n",
+        2,
+        "commits has to be a whole number from 1 to 100, without quotes",
+    ),
+    (
+        b"[keys]\n[refresh]\ninterval = 0\n",
+        3,
+        "interval has to be a whole number of seconds from 1 to 3600, without quotes",
+    ),
+    (
+        b"[keys]\n[refresh]\ninterval = 3601\n",
+        3,
+        "interval has to be a whole number of seconds from 1 to 3600, without quotes",
+    ),
+    (
+        b"[keys]\n[refresh]\ninterval = 0.5\n",
+        3,
+        "interval has to be a whole number of seconds from 1 to 3600, without quotes",
+    ),
+    (
+        b"[keys]\n[refresh]\ninterval = \"10\"\n",
+        3,
+        "interval has to be a whole number of seconds from 1 to 3600, without quotes",
+    ),
+    (
+        b"[colors]\nadded = ff0000\n",
+        2,
+        r##"this value is neither a text in quotes, such as "#d9a93c", nor a number, such as 12"##,
+    ),
+    (
+        b"[colors]\nadded = 1e3a5f\n",
+        2,
+        r##"this value is neither a text in quotes, such as "#d9a93c", nor a number, such as 12"##,
+    ),
+    (
+        b"[colors]\nadded = #ff0000\n",
+        2,
+        r##"this value is neither a text in quotes, such as "#d9a93c", nor a number, such as 12"##,
+    ),
+    (
+        b"[colors]\nadded = green\n",
+        2,
+        r##"this value is neither a text in quotes, such as "#d9a93c", nor a number, such as 12"##,
+    ),
+    (
+        b"[refresh]\n\ninterval = 5s",
+        3,
+        r##"this value is neither a text in quotes, such as "#d9a93c", nor a number, such as 12"##,
+    ),
+    (
+        b"[refresh]\ninterval = ten\n",
+        2,
+        r##"this value is neither a text in quotes, such as "#d9a93c", nor a number, such as 12"##,
+    ),
+    (
+        b"[overview]\ncommits =\n",
+        2,
+        r##"this value is neither a text in quotes, such as "#d9a93c", nor a number, such as 12"##,
+    ),
+    // The first one in the file, although hiroen looks at all colors together.
+    (
+        b"[colors]\ndark.added = 2\ntag = [2]\ndark.removed = 301\n",
+        3,
+        r##"a color has to be a name, a number or six digits, such as "green", 28 or "#8dba74""##,
+    ),
+    (
+        b"[colors]\nadded = 2\n[keys]\ndown = 1\n[colors.dark]\nadded = 256\n",
+        4,
+        r#"down has to be a list of keys, such as ["a", "ctrl+b"]"#,
+    ),
 ];
 
 #[test]
@@ -331,6 +678,40 @@ const ACTIONS: [&str; 14] = [
     "refresh",
 ];
 
+const TEXTS: [&str; 23] = [
+    "dim",
+    "heading",
+    "hunk",
+    "frame",
+    "selection_bar",
+    "line_number",
+    "added",
+    "removed",
+    "modified",
+    "renamed",
+    "staged",
+    "merge_commit",
+    "current",
+    "local_branch",
+    "remote_branch",
+    "tag",
+    "error",
+    "syntax_comment",
+    "syntax_string",
+    "syntax_type",
+    "syntax_function",
+    "syntax_keyword",
+    "syntax_constant",
+];
+
+const BACKGROUNDS: [&str; 5] = [
+    "selection_background",
+    "added_background",
+    "removed_background",
+    "added_words_background",
+    "removed_words_background",
+];
+
 /// The blocks of TOML in the README.
 fn examples() -> Vec<&'static str> {
     let readme = include_str!("../README.md");
@@ -353,6 +734,33 @@ fn the_readme_shows_the_standard_keys_of_every_action() {
     let block = whole.next().expect("a block with all actions");
     let standard = config::read(&Settings::new(block).path());
     assert_eq!(standard, Ok(Config::default()));
+}
+
+/// That their values are the standard ones is what the test above says about the same block.
+#[test]
+fn the_readme_shows_the_standard_of_every_color_and_number() {
+    let mut examples = examples().into_iter();
+    let block = examples.find(|block| block.contains("\npage_up = ["));
+    let block = block.expect("a block with all actions");
+    let sets = |name: &str| {
+        let start = format!("{name} = ");
+        block.lines().any(|line| line.starts_with(&start))
+    };
+    for name in TEXTS.iter().chain(&["commits", "interval"]) {
+        assert!(sets(name), "{name}");
+    }
+    // They have no fixed standard, so the block has them as comments with an example.
+    for name in BACKGROUNDS {
+        assert!(!sets(name), "{name}");
+        assert!(sets(&format!("# {name}")), "{name}");
+    }
+    let whole = block.replace("\n# [", "\n[");
+    let whole = BACKGROUNDS.iter().fold(whole, |whole, name| {
+        whole.replace(&format!("\n# {name} = "), &format!("\n{name} = "))
+    });
+    let settings = Settings::new(whole);
+    let config = config::read(&settings.path()).expect("the comments are settings too");
+    assert_ne!(config, Config::default());
 }
 
 #[test]

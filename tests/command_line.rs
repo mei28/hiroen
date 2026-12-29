@@ -30,6 +30,15 @@ fn help_names_the_configuration_file() {
 }
 
 #[test]
+fn help_says_what_the_configuration_sets() {
+    let help = text(&hiroen(&["--help"]).stdout);
+    let (_, configuration) = help.split_once("--version").unwrap();
+    for word in ["keys", "colors", "commits", "refreshes"] {
+        assert!(configuration.contains(word), "no {word} in {help}");
+    }
+}
+
+#[test]
 fn version_is_the_one_of_the_crate() {
     let output = hiroen(&["--version"]);
     assert!(output.status.success());

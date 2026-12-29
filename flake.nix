@@ -25,7 +25,7 @@
           root = ./.;
           fileset = pkgs.lib.fileset.unions [
             (craneLib.fileset.commonCargoSources ./.)
-            # A test compares the keys in it with the standard ones.
+            # A test compares the settings in it with the standard ones.
             ./README.md
           ];
         };

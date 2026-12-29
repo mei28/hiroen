@@ -497,6 +497,39 @@ fn shows_only_the_most_recent_commits_but_counts_all() {
 }
 
 #[test]
+fn shows_as_many_commits_as_it_was_told_and_no_more_than_there_are() {
+    let fixture = Fixture::new();
+    for subject in ["one", "two", "three"] {
+        fixture.commit(subject);
+    }
+
+    for (told, expected) in [
+        (1, &["three"][..]),
+        (2, &["three", "two"]),
+        (100, &["three", "two", "one"]),
+    ] {
+        let overview = overview(&fixture.open().with_recent_commits(told));
+        assert_eq!(subjects(&overview.recent), expected, "{told}");
+        assert_eq!(overview.commit_total, 3);
+    }
+}
+
+/// Its name is the short SHA of the first commit in the list.
+#[test]
+fn names_a_detached_head_although_it_shows_a_single_commit() {
+    let fixture = Fixture::new();
+    fixture.commit("one");
+    let head = fixture.commit("two");
+    fixture.git(&["switch", "--quiet", "--detach"]);
+
+    let overview = overview(&fixture.open().with_recent_commits(1));
+
+    let short = head.as_str()[..7].to_owned();
+    assert_eq!(overview.head, Head::Detached { short });
+    assert_eq!(subjects(&overview.recent), ["two"]);
+}
+
+#[test]
 fn says_which_branch_is_checked_out_and_how_far_it_is_from_its_upstream() {
     let fixture = Fixture::new();
     fixture.commit("始まり");
