@@ -263,25 +263,37 @@ In the [Rex](https://www.superlogical.com/rex) terminal, `rex/hiroen.lua` adds t
 to the command palette. It opens hiroen in a pane that floats over the window, for the repository of the
 focused pane. Running it again closes that pane, and so does `q`.
 
-Install hiroen as above, then download the file:
+Install hiroen as above, then add the action with [rexpkg](https://github.com/bedirhangull/rexpkg), which
+installs what the [Rex plugin marketplace](https://rexpluginmarketplace.com/plugins/hiroen) lists. If you do
+not have rexpkg yet, set it up once:
+
+```sh
+brew install bedirhangull/tap/rexpkg
+rexpkg init
+```
+
+Then:
+
+```sh
+rexpkg install hiroen
+```
+
+This binds no key. To bind one, name it in `key`, the only option, in `~/.config/rex/rexpkg/options.lua`, and
+run `rex config reload`:
+
+```lua
+return {
+  ["hiroen"] = { key = "ctrl+alt+g" },
+}
+```
+
+Without rexpkg, download the file yourself:
 
 ```sh
 curl -fsSL --create-dirs -o ~/.config/rex/plugins/hiroen/init.lua https://raw.githubusercontent.com/mei28/hiroen/main/rex/hiroen.lua
 ```
 
-Load it in `~/.config/rex/init.lua`:
-
-```lua
-require("plugins.hiroen").setup()
-```
-
-Then reload Rex's configuration:
-
-```sh
-rex config reload
-```
-
-This binds no key. To bind one, name it in `key`, the only option:
+Load it in `~/.config/rex/init.lua`, with the key if you want one, and run `rex config reload`:
 
 ```lua
 require("plugins.hiroen").setup({ key = "ctrl+alt+g" })
