@@ -10,7 +10,9 @@ repository = "https://github.com/mei28/hiroen"
 readme = "README.md"
 keywords = ["git", "tui", "diff", "worktree", "ratatui"]
 categories = ["command-line-utilities", "development-tools"]
-exclude = [".tmp/", "docs/film/", "docs/images/film.webp"]
+# A list of what goes in, not of what stays out, so a new file at the top level never ends up in the
+# crate unnoticed. cargo adds its own files, such as Cargo.lock.
+include = ["/src", "/tests", "/benches", "/LICENSE", "/README.md"]
 
 [dependencies]
 base64 = "0.23.1"
@@ -41,3 +43,8 @@ strip = true
 [[bench]]
 name = "latency"
 harness = false
+
+# For .github/licenses.sh, which packs a release. It is not in the crate.
+[[example]]
+name = "syntax-licenses"
+path = ".github/syntax-licenses.rs"

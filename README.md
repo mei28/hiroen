@@ -55,6 +55,25 @@ support OSC 52, such as macOS Terminal, ignores the request, and hiroen cannot t
 hiroen runs on macOS and Linux and needs git 2.45.1 or newer on `PATH`. An older git would ignore the
 request not to fetch missing objects, so hiroen refuses to start with one.
 
+### Homebrew
+
+```sh
+brew tap mei28/hiroen https://github.com/mei28/hiroen
+brew install mei28/hiroen/hiroen
+```
+
+This downloads a built file, so you do not need Rust. Homebrew asks whether to trust the formula, because
+it does not come from Homebrew itself. On macOS, Homebrew wants the Command Line Tools for your version of
+macOS, and says so if yours are older. On Linux and on macOS 15 and older, it also installs git.
+
+### cargo
+
+```sh
+cargo install --locked hiroen
+```
+
+This builds hiroen and needs Rust 1.88 or newer.
+
 ### Nix (flake)
 
 Try it without installing:
@@ -329,6 +348,7 @@ just check          # fmt, clippy and tests
 just check-nix      # the same through the flake, and nix build
 just check-linux    # the same on Linux, in Docker
 just bench ~/src/x  # times opening, moving and idling on a repository
+just formula 0.1.0  # writes the URLs and sums of a release into the Homebrew formula
 ```
 
 [docs/decisions.md](docs/decisions.md) records the choices behind hiroen and what was measured.
