@@ -303,12 +303,16 @@ pub fn snapshot(directory: &Path) -> BTreeMap<PathBuf, Entry> {
 /// Asks every query that the pages of this repository can lead to.
 pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, GitError>)> {
     let mut answers = Vec::new();
-    let mut left = vec![Query::History, Query::Overview];
+    let mut left = vec![Query::Contents, Query::History, Query::Overview];
     while let Some(query) = left.pop() {
         let answer = repository.answer(&query);
         match &answer {
             Ok(Answer::Overview(overview)) => {
                 left.extend(uncommitted(&overview.changes, &overview.work_tree));
+                left.extend(overview.changes.iter().map(|file| Query::File {
+                    path: file.path.clone(),
+                    committed_as: file.old_path.as_ref().unwrap_or(&file.path).clone(),
+                }));
                 let branches = overview.branches.iter();
                 left.extend(branches.map(|branch| Query::Branch(branch.name.clone())));
                 let worktrees = overview.worktrees.iter();
@@ -329,6 +333,21 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
             Ok(Answer::Worktree(detail)) => {
                 left.extend(uncommitted(&detail.changes, &detail.path));
                 left.extend(since_base(&detail.lineage));
+            }
+            Ok(Answer::Contents(contents)) => {
+                left.extend(contents.tracked.iter().map(|path| Query::File {
+                    path: path.clone(),
+                    committed_as: path.clone(),
+                }));
+            }
+            Ok(Answer::File(commits)) => {
+                left.extend(commits.iter().map(|found| {
+                    Query::Diff(DiffTarget {
+                        path: found.path.clone(),
+                        old_path: found.old_path.clone(),
+                        range: DiffRange::Commit(found.commit.sha.clone()),
+                    })
+                }));
             }
             Ok(Answer::Diff(_)) | Err(_) => {}
         }

@@ -113,6 +113,16 @@ pub struct CommitDetail {
     pub files: Vec<ChangedFile>,
 }
 
+/// A commit that changed one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileCommit {
+    pub commit: Commit,
+    /// The name of the file in this commit.
+    pub path: RepoPath,
+    /// Where this commit renamed it from.
+    pub old_path: Option<RepoPath>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Divergence {
     pub ahead: u32,
@@ -244,6 +254,15 @@ pub struct Overview {
     pub worktrees: Vec<Worktree>,
 }
 
+/// What a search on the first screen looks through beside the overview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contents {
+    /// Every file in the index, by path. One that is deleted on disk is still here.
+    pub tracked: Vec<RepoPath>,
+    /// All commits of the current HEAD, newest first.
+    pub commits: Vec<Commit>,
+}
+
 /// How many commits the overview lists unless the configuration names another number.
 pub const RECENT_COMMITS: usize = 8;
 
@@ -278,8 +297,15 @@ pub struct DiffTarget {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Query {
     Overview,
+    Contents,
     /// All commits of the current HEAD.
     History,
+    /// The commits of the current HEAD that changed one file, also under its earlier names.
+    File {
+        path: RepoPath,
+        /// Its name in the last commit. Another one than `path` while a rename is not committed.
+        committed_as: RepoPath,
+    },
     Commit(Sha),
     /// A local branch, by name.
     Branch(String),
@@ -291,7 +317,9 @@ pub enum Query {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     Overview(Overview),
+    Contents(Contents),
     History(Vec<Commit>),
+    File(Vec<FileCommit>),
     Commit(CommitDetail),
     Branch(BranchDetail),
     Worktree(WorktreeDetail),

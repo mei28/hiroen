@@ -506,7 +506,12 @@ impl Page {
             return true;
         }
         match &self.query {
-            Query::Overview | Query::History | Query::Branch(_) | Query::Worktree(_) => true,
+            Query::Overview
+            | Query::Contents
+            | Query::History
+            | Query::File { .. }
+            | Query::Branch(_)
+            | Query::Worktree(_) => true,
             Query::Commit(_) => false,
             Query::Diff(target) => match target.range {
                 DiffRange::Uncommitted { .. } | DiffRange::Untracked { .. } => true,

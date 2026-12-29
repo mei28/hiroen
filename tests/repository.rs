@@ -3,8 +3,9 @@
 mod support;
 
 use std::{
+    ffi::OsString,
     fs,
-    os::unix::fs::symlink,
+    os::unix::{ffi::OsStringExt, fs::symlink},
     path::{Path, PathBuf},
 };
 
@@ -12,9 +13,9 @@ use hiroen::{
     git::{GitError, Repository},
     model::{
         Answer, Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail,
-        DiffRange, DiffTarget, Divergence, Head, LineKind, Lineage, Overview, Patch, Query,
-        RECENT_COMMITS, RefLabel, RepoPath, Sha, SinceBase, Standing, Worktree, WorktreeDetail,
-        WorktreeState,
+        Contents, DiffRange, DiffTarget, Divergence, FileCommit, Head, LineKind, Lineage, Overview,
+        Patch, Query, RECENT_COMMITS, RefLabel, RepoPath, Sha, SinceBase, Standing, Worktree,
+        WorktreeDetail, WorktreeState,
     },
 };
 use support::{
@@ -33,6 +34,13 @@ fn overview(repository: &Repository) -> Overview {
 fn history(repository: &Repository) -> Vec<Commit> {
     match repository.answer(&Query::History).unwrap() {
         Answer::History(commits) => commits,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn contents(repository: &Repository) -> Contents {
+    match repository.answer(&Query::Contents).unwrap() {
+        Answer::Contents(contents) => contents,
         other => panic!("{other:?}"),
     }
 }
@@ -870,6 +878,395 @@ fn lists_the_whole_history_of_head() {
     assert_eq!(commits[0].parents, [commits[1].sha.clone()]);
 }
 
+/// Adds a file whose name is not UTF-8 to the index alone, because macOS refuses it on disk.
+fn track_a_name_that_is_not_utf8(fixture: &Fixture) -> RepoPath {
+    let name = OsString::from_vec(b"caf\xe9".to_vec());
+    let blob = fixture.git(&["rev-parse", "HEAD:conflict"]);
+    let mut entry = OsString::from(format!("100644,{},", blob.trim_end()));
+    entry.push(&name);
+    fixture.git(&[
+        "update-index".as_ref(),
+        "--add".as_ref(),
+        "--cacheinfo".as_ref(),
+        entry.as_os_str(),
+    ]);
+    RepoPath::new(name)
+}
+
+#[test]
+fn lists_every_tracked_file_once_and_every_commit_with_its_body() {
+    let fixture = Fixture::new();
+    fixture.write("conflict", "base\n");
+    fixture.write("縁側/障子.txt", "一\n");
+    fixture.commit("始まり\n\n本文の一行目\n\n二つ目の段落");
+    fixture.git(&["switch", "--quiet", "--create", "other"]);
+    fixture.write("conflict", "other\n");
+    fixture.commit("other");
+    fixture.git(&["switch", "--quiet", "main"]);
+    fixture.write("conflict", "main\n");
+    fixture.commit("main");
+    let merge = fixture.git_in(&fixture.root(), &["merge", "other"]);
+    assert!(!merge.status.success());
+    let not_utf8 = track_a_name_that_is_not_utf8(&fixture);
+    fixture.write("untracked", "");
+    let repository = fixture.open();
+
+    let contents = contents(&repository);
+
+    assert_eq!(
+        contents.tracked,
+        [
+            not_utf8,
+            RepoPath::new("conflict"),
+            RepoPath::new("縁側/障子.txt")
+        ],
+        "a conflict has three entries in the index"
+    );
+    assert_eq!(subjects(&contents.commits), ["main", "始まり"]);
+    assert_eq!(contents.commits[1].body, "本文の一行目\n\n二つ目の段落");
+    assert_eq!(contents.commits, history(&repository), "refs included");
+}
+
+/// The commits of a file, asked by the name it has on disk and in the last commit.
+fn file_history(repository: &Repository, path: &str) -> Vec<FileCommit> {
+    let query = Query::File {
+        path: RepoPath::new(path),
+        committed_as: RepoPath::new(path),
+    };
+    match repository.answer(&query).unwrap() {
+        Answer::File(commits) => commits,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Each commit of a file by its subject, with the name of the file there and the one before it.
+fn names(commits: &[FileCommit]) -> Vec<(&str, String, Option<String>)> {
+    let name = |found: &FileCommit| {
+        let old_path = found.old_path.as_ref().map(RepoPath::display);
+        (found.path.display(), old_path)
+    };
+    commits
+        .iter()
+        .map(|found| (found, name(found)))
+        .map(|(found, (path, old_path))| (found.commit.subject.as_str(), path, old_path))
+        .collect()
+}
+
+#[test]
+fn follows_a_file_past_its_renames_and_names_it_as_each_commit_does() {
+    let fixture = Fixture::new();
+    fixture.write("初め.txt", "1\n2\n3\n4\n5\n6\n7\n8\n");
+    fixture.write("other", "other\n");
+    fixture.commit("始まり\n\nbody");
+    fs::create_dir(fixture.root().join("部屋")).unwrap();
+    fixture.git(&["mv", "初め.txt", "部屋/二.txt"]);
+    fixture.commit("move");
+    fixture.write("部屋/二.txt", "1\n2\n3\n4\n5\n6\n7\neight\n");
+    fixture.commit("edit");
+    fixture.write("other", "changed\n");
+    fixture.commit("elsewhere");
+    fixture.git(&["mv", "部屋/二.txt", "三.txt"]);
+    fixture.write("三.txt", "one\n2\n3\n4\n5\n6\n7\neight\n");
+    fixture.commit("move and edit");
+    fixture.write("三.txt", "one\n2\n3\n4\n5\n6\n7\neight\nnine\n");
+    fixture.commit("last");
+    let repository = fixture.open();
+
+    let commits = file_history(&repository, "三.txt");
+
+    let name = |name: &str| name.to_owned();
+    assert_eq!(
+        names(&commits),
+        [
+            ("last", name("三.txt"), None),
+            ("move and edit", name("三.txt"), Some(name("部屋/二.txt"))),
+            ("edit", name("部屋/二.txt"), None),
+            ("move", name("部屋/二.txt"), Some(name("初め.txt"))),
+            ("始まり", name("初め.txt"), None),
+        ]
+    );
+    let whole = history(&repository);
+    assert_eq!(commits[0].commit, whole[0], "refs included");
+    assert_eq!(commits[4].commit, whole[5], "the body included");
+}
+
+/// The names of the commits that are in the history of a file.
+fn file_subjects(repository: &Repository, path: &str) -> Vec<String> {
+    let commits = file_history(repository, path);
+    let subjects = commits.into_iter().map(|found| found.commit.subject);
+    subjects.collect()
+}
+
+/// Each name would also stand for the file `ab.txt`, or for an option, if git took it for more than
+/// a name.
+#[test]
+fn the_name_of_a_file_is_taken_as_it_is() {
+    let fixture = Fixture::new();
+    fixture.write("ab.txt", "ab\n");
+    fixture.commit("ab");
+    let special = [
+        "[ab]*.txt",
+        "*",
+        "--all",
+        ":(top)ab.txt",
+        "縁側/障子 の\n紙.txt",
+    ];
+    for name in special {
+        fixture.write(name, name);
+        fixture.commit(&format!("add {name:?}"));
+    }
+    let repository = fixture.open();
+    for name in special {
+        assert_eq!(file_subjects(&repository, name), [format!("add {name:?}")]);
+    }
+}
+
+#[test]
+fn a_file_without_a_commit_has_no_history_and_one_that_came_back_has_all_of_it() {
+    let fixture = Fixture::new();
+    fixture.write("new", "1\n");
+    let repository = fixture.open();
+    assert_eq!(file_history(&repository, "new"), []);
+    assert_eq!(
+        contents(&repository),
+        Contents {
+            tracked: vec![],
+            commits: vec![]
+        },
+        "before the first commit"
+    );
+    fixture.write("f", "1\n");
+    fixture.git(&["add", "f"]);
+    fixture.git(&["commit", "--quiet", "--message", "始まり"]);
+    assert_eq!(file_history(&repository, "new"), []);
+
+    fs::remove_file(fixture.root().join("f")).unwrap();
+    fixture.git(&["commit", "--quiet", "--all", "--message", "remove"]);
+    fixture.write("f", "again\n");
+    fixture.git(&["add", "f"]);
+    fixture.git(&["commit", "--quiet", "--message", "again"]);
+    assert_eq!(
+        file_subjects(&repository, "f"),
+        ["again", "remove", "始まり"]
+    );
+}
+
+#[test]
+fn a_merge_is_in_the_history_of_a_file_only_if_it_made_the_file_what_it_is() {
+    let fixture = Fixture::new();
+    fixture.write("f", "base\n");
+    fixture.commit("base");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    fixture.write("f", "side\n");
+    fixture.commit("side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    fixture.write("f", "main\n");
+    fixture.commit("main");
+    let merge = fixture.git_in(&fixture.root(), &["merge", "side"]);
+    assert!(!merge.status.success());
+    fixture.write("f", "both\n");
+    fixture.commit("conflict");
+    fixture.git(&["switch", "--quiet", "--create", "clean", "HEAD^"]);
+    fixture.write("elsewhere", "");
+    fixture.commit("elsewhere");
+    fixture.git(&["switch", "--quiet", "main"]);
+    fixture.git(&["merge", "--quiet", "clean", "--message", "clean"]);
+    let repository = fixture.open();
+
+    assert_eq!(history(&repository)[0].subject, "clean");
+    assert_eq!(
+        file_subjects(&repository, "f"),
+        ["conflict", "main", "side", "base"]
+    );
+}
+
+/// git takes any file for the source of a new one, and every empty file for a copy of the others.
+#[test]
+fn the_history_of_a_file_does_not_go_on_into_the_file_it_was_copied_from() {
+    let fixture = Fixture::new();
+    fixture.write("original", "1\n2\n3\n4\n5\n");
+    fixture.write("empty", "");
+    fixture.commit("始まり");
+    fixture.write("original", "1\n2\n3\n4\n5\n6\n");
+    fixture.commit("edit the original");
+    fixture.write("copy", "1\n2\n3\n4\n5\n6\n");
+    fixture.write("also empty", "");
+    fixture.commit("copy");
+    fixture.write("copy", "one\n2\n3\n4\n5\n6\n");
+    fixture.commit("edit the copy");
+    let repository = fixture.open();
+
+    let name = |name: &str| name.to_owned();
+    assert_eq!(
+        names(&file_history(&repository, "copy")),
+        [
+            ("edit the copy", name("copy"), None),
+            ("copy", name("copy"), None),
+        ]
+    );
+    assert_eq!(
+        names(&file_history(&repository, "also empty")),
+        [("copy", name("also empty"), None)]
+    );
+}
+
+#[test]
+fn the_first_commit_is_in_the_history_of_a_file_although_the_configuration_hides_its_files() {
+    let fixture = Fixture::new();
+    fixture.git(&["config", "log.showRoot", "false"]);
+    fixture.write("f", "1\n");
+    fixture.commit("始まり");
+    assert_eq!(file_subjects(&fixture.open(), "f"), ["始まり"]);
+}
+
+/// git 2.56 lists the edit, and before the rename because it is newer. An older git leaves it out.
+#[test]
+fn an_edit_that_git_finds_beside_a_rename_has_the_old_name() {
+    let fixture = Fixture::new();
+    let numbers = |first, last| format!("{first}\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n{last}\n");
+    fixture.write("old", numbers("1", "12"));
+    fixture.commit("始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    fixture.git(&["mv", "old", "new"]);
+    fixture.write("new", numbers("one", "12"));
+    fixture.commit("rename");
+    fixture.git(&["switch", "--quiet", "main"]);
+    fixture.write("old", numbers("1", "twelve"));
+    fixture.commit("beside it");
+    fixture.git(&["merge", "--quiet", "side", "--message", "merge"]);
+    fixture.write("new", numbers("one", "zwölf"));
+    fixture.commit("after");
+    let repository = fixture.open();
+
+    let commits = file_history(&repository, "new");
+
+    let name = |name: &str| name.to_owned();
+    let mut expected = vec![
+        ("after", name("new"), None),
+        ("beside it", name("old"), None),
+        ("rename", name("new"), Some(name("old"))),
+        ("始まり", name("old"), None),
+    ];
+    let known_to_git = fixture.git(&["log", "--follow", "--format=%s", "new"]);
+    expected.retain(|(subject, ..)| known_to_git.lines().any(|known| known == *subject));
+    assert_eq!(names(&commits), expected);
+}
+
+/// Every commit here changes another file too. The merge is compared with its first parent.
+#[test]
+fn a_commit_in_the_history_of_a_file_shows_what_it_did_to_that_file_only() {
+    let fixture = Fixture::new();
+    let commit = |name: &str, first: &str, subject: &str| {
+        fixture.write(name, format!("{first}\n2\n3\n4\n5\n"));
+        fixture.write("other", subject);
+        fixture.commit(subject);
+    };
+    commit("old", "1", "始まり");
+    commit("old", "one", "edit");
+    fixture.git(&["mv", "old", "new"]);
+    commit("new", "eins", "rename");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    commit("new", "side", "side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    commit("new", "main", "main");
+    let merge = fixture.git_in(&fixture.root(), &["merge", "side"]);
+    assert!(!merge.status.success());
+    commit("new", "both", "merge");
+    let repository = fixture.open();
+
+    let patches: Vec<_> = file_history(&repository, "new")
+        .iter()
+        .map(|found| {
+            let target = DiffTarget {
+                path: found.path.clone(),
+                old_path: found.old_path.clone(),
+                range: DiffRange::Commit(found.commit.sha.clone()),
+            };
+            let Ok(Answer::Diff(patch)) = repository.answer(&Query::Diff(target)) else {
+                panic!("no patch");
+            };
+            let lines = written(&patch);
+            let changed = lines.iter().filter(|line| !line.starts_with(' '));
+            (found.commit.subject.clone(), changed.cloned().collect())
+        })
+        .collect();
+
+    let expected: [(&str, &[&str]); 6] = [
+        ("merge", &["-main", "+both"]),
+        ("main", &["-eins", "+main"]),
+        ("side", &["-eins", "+side"]),
+        ("rename", &["-one", "+eins"]),
+        ("edit", &["-1", "+one"]),
+        ("始まり", &["+1", "+2", "+3", "+4", "+5"]),
+    ];
+    let own = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect();
+    let expected = expected.map(|(subject, lines)| (subject.to_owned(), own(lines)));
+    assert_eq!(patches, expected as [(String, Vec<String>); 6]);
+}
+
+/// The page keeps the names it was opened with and asks again on every refresh.
+#[test]
+fn a_rename_can_be_committed_while_the_history_of_the_file_is_open() {
+    let fixture = Fixture::new();
+    fixture.write("old", "1\n2\n3\n4\n5\n");
+    fixture.commit("始まり");
+    fixture.write("new", "another file\n");
+    fixture.commit("another file");
+    fixture.git(&["rm", "--quiet", "new"]);
+    fixture.commit("it goes");
+    fixture.git(&["mv", "old", "new"]);
+    let repository = fixture.open();
+    let query = Query::File {
+        path: RepoPath::new("new"),
+        committed_as: RepoPath::new("old"),
+    };
+    let name = |name: &str| name.to_owned();
+
+    let Ok(Answer::File(before)) = repository.answer(&query) else {
+        panic!("no history");
+    };
+    assert_eq!(names(&before), [("始まり", name("old"), None)]);
+
+    fixture.commit("rename");
+    let Ok(Answer::File(after)) = repository.answer(&query) else {
+        panic!("no history");
+    };
+    assert_eq!(
+        names(&after),
+        [
+            ("rename", name("new"), Some(name("old"))),
+            ("始まり", name("old"), None),
+        ]
+    );
+}
+
+/// The name then stands for every file of the folder, and git lists the commits of all of them.
+#[test]
+fn a_file_with_the_name_of_a_former_folder_has_only_its_own_commits() {
+    let fixture = Fixture::new();
+    fixture.write("bin/tool", "1\n2\n3\n4\n5\n6\n7\n8\n");
+    fixture.write("bin/other", "other\n");
+    fixture.commit("始まり");
+    fixture.write("bin/other", "changed\n");
+    fixture.commit("only the other file");
+    fixture.write("bin/tool", "1\n2\n3\n4\n5\n6\n7\neight\n");
+    fixture.commit("the tool");
+    fs::remove_dir_all(fixture.root().join("bin")).unwrap();
+    fixture.write("bin", "1\n2\n3\n4\n5\n6\n7\neight\nnine\n");
+    fixture.commit("one file is enough");
+    let repository = fixture.open();
+
+    let name = |name: &str| name.to_owned();
+    assert_eq!(
+        names(&file_history(&repository, "bin")),
+        [
+            ("one file is enough", name("bin"), Some(name("bin/tool"))),
+            ("the tool", name("bin/tool"), None),
+            ("始まり", name("bin/tool"), None),
+        ]
+    );
+}
+
 #[test]
 fn compares_a_root_commit_with_nothing_and_a_merge_with_its_first_parent() {
     let fixture = Fixture::new();
@@ -1567,8 +1964,8 @@ fn changes_nothing_starts_nothing_and_connects_to_nobody() {
     assert_eq!(hostile.started(), [""; 0]);
     assert!(!hostile.was_contacted());
 
-    // The settings do not change an answer either. The only failure is the one that would
-    // take a connection to avoid.
+    // The settings do not change an answer either. The only failures are those that would take a
+    // connection to avoid.
     for (answer, expected) in answers.iter().zip(&expected) {
         assert_eq!(answer, expected);
     }
@@ -1577,12 +1974,21 @@ fn changes_nothing_starts_nothing_and_connects_to_nobody() {
         .iter()
         .filter_map(|(query, answer)| Some((query, answer.as_ref().err()?.to_string())))
         .collect();
-    let [(older, reason), (newer, _)] = failures.as_slice() else {
-        panic!("{failures:?}");
-    };
-    assert_eq!(**newer, Query::Commit(hostile.incomplete.clone()));
-    assert_eq!(**older, Query::Commit(hostile.fixture.sha("main~5")));
-    assert!(reason.contains("lazy fetching disabled"), "{reason}");
+    let incomplete = [hostile.fixture.sha("main~5"), hostile.incomplete.clone()];
+    let commits = incomplete.clone().map(Query::Commit);
+    // The same two commits, opened from the history of the file.
+    let diffs = incomplete.map(|commit| {
+        Query::Diff(DiffTarget {
+            path: RepoPath::new("missing"),
+            old_path: None,
+            range: DiffRange::Commit(commit),
+        })
+    });
+    let failed: Vec<_> = failures.iter().map(|(query, _)| *query).collect();
+    assert_eq!(failed, commits.iter().chain(&diffs).collect::<Vec<_>>());
+    for (_, reason) in &failures {
+        assert!(reason.contains("lazy fetching disabled"), "{reason}");
+    }
 }
 
 /// Without this, the test above could pass because nothing in the repository is a danger.

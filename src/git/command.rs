@@ -27,6 +27,8 @@ pub(super) enum Read<'a> {
     /// HEAD alone, when it has a commit.
     Head,
     Worktrees,
+    /// The names in the index.
+    TrackedFiles,
     /// Where git keeps this work tree's own files, and where the whole repository's.
     GitDirectories,
     /// The commits of `tip`, newest first.
@@ -34,6 +36,12 @@ pub(super) enum Read<'a> {
         tip: &'a Sha,
         without: Option<&'a Sha>,
         limit: Option<usize>,
+    },
+    /// The commits of `tip` that changed one file, each with what it did to the file, and all merges.
+    /// git goes on past a rename, and past a copy too.
+    FileLog {
+        tip: &'a Sha,
+        path: &'a RepoPath,
     },
     CommitCount {
         tip: &'a Sha,
@@ -211,6 +219,8 @@ impl Read<'_> {
             ]),
             Read::Head => words(["for-each-ref", "--include-root-refs", REF_FORMAT, "HEAD"]),
             Read::Worktrees => words(["worktree", "list", "--porcelain", "-z"]),
+            // A file with a conflict has up to three entries.
+            Read::TrackedFiles => words(["ls-files", "-z", "--deduplicate"]),
             Read::GitDirectories => words([
                 "rev-parse",
                 "--path-format=absolute",
@@ -232,6 +242,16 @@ impl Read<'_> {
                     .chain(words(["--"]))
                     .collect()
             }
+            Read::FileLog { tip, path } => [
+                words(["log", "-z", "--follow", COMMIT_FORMAT]),
+                words(DIFF_OPTIONS),
+                // Names a file in a merge only if it differs from that of every parent. The root commit
+                // names its files only when the configuration says so.
+                words(["--diff-merges=combined", "--root"]),
+                words(["--raw", "--end-of-options", tip.as_str(), "--"]),
+                names(&[path]),
+            ]
+            .concat(),
             Read::CommitCount { tip } => words([
                 "rev-list",
                 "--count",
