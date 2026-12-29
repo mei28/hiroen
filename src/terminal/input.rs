@@ -175,19 +175,21 @@ fn function_key(parameters: &str, last: u8) -> Option<Input> {
     Some(Input::Key(KeyEvent::new(code, modifiers)))
 }
 
-/// xterm sends one more than the sum of the modifiers.
+/// What each modifier adds to the number that xterm sends, which starts at one.
+const MODIFIER_BITS: [(u8, KeyModifiers); 4] = [
+    (1, KeyModifiers::SHIFT),
+    (2, KeyModifiers::ALT),
+    (4, KeyModifiers::CONTROL),
+    (8, KeyModifiers::SUPER),
+];
+
 fn modifiers(parameter: u8) -> KeyModifiers {
     let bits = parameter.saturating_sub(1);
-    [
-        (1, KeyModifiers::SHIFT),
-        (2, KeyModifiers::ALT),
-        (4, KeyModifiers::CONTROL),
-        (8, KeyModifiers::SUPER),
-    ]
-    .into_iter()
-    .filter(|(bit, _)| bits & bit != 0)
-    .map(|(_, modifier)| modifier)
-    .collect()
+    MODIFIER_BITS
+        .into_iter()
+        .filter(|(bit, _)| bits & bit != 0)
+        .map(|(_, modifier)| modifier)
+        .collect()
 }
 
 fn mouse_event(parameters: &str, last: u8) -> Option<Input> {
