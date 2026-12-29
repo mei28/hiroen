@@ -238,8 +238,7 @@ impl App {
 
     /// Another text shows its matches from the first one on.
     fn edit(&mut self, change: impl FnOnce(&mut String)) {
-        let page = self.nested.last_mut().unwrap_or(&mut self.overview);
-        if let Some(search) = &mut page.search {
+        if let Some(search) = &mut self.top_mut().search {
             change(&mut search.text);
             search.left = None;
             self.narrow();
@@ -343,12 +342,13 @@ impl App {
 
     /// Opens the line for the text. A diff has nothing to find.
     fn start_search(&mut self, now: Now) -> Vec<Effect> {
-        let page = self.nested.last_mut().unwrap_or(&mut self.overview);
-        if self.help.is_some() || page.search.is_some() || matches!(page.query, Query::Diff(_)) {
+        let top = self.top();
+        if self.help.is_some() || top.search.is_some() || matches!(top.query, Query::Diff(_)) {
             return vec![];
         }
         self.toast = None;
-        page.start_search(self.body);
+        let body = self.body;
+        self.top_mut().start_search(body);
         if !self.nested.is_empty() {
             return vec![];
         }
@@ -360,8 +360,8 @@ impl App {
     }
 
     fn clear_search(&mut self) {
-        let page = self.nested.last_mut().unwrap_or(&mut self.overview);
-        page.clear_search(self.body);
+        let body = self.body;
+        self.top_mut().clear_search(body);
         if self.nested.is_empty() {
             self.everything = None;
         }
@@ -453,6 +453,10 @@ impl App {
 
     fn top(&self) -> &Page {
         self.nested.last().unwrap_or(&self.overview)
+    }
+
+    fn top_mut(&mut self) -> &mut Page {
+        self.nested.last_mut().unwrap_or(&mut self.overview)
     }
 
     /// The rows that the keys and the mouse act on.
