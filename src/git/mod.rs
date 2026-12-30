@@ -3,7 +3,9 @@
 
 mod changes;
 pub mod command;
+mod contents;
 mod diff;
+mod file;
 mod history;
 mod overview;
 mod parse;
@@ -105,7 +107,11 @@ impl Repository {
     pub fn answer(&self, query: &Query) -> Result<Answer, GitError> {
         match query {
             Query::Overview => overview::read(self).map(Answer::Overview),
+            Query::Contents => contents::read(&self.top_level).map(Answer::Contents),
             Query::History => history::of_head(&self.top_level).map(Answer::History),
+            Query::File { path, committed_as } => {
+                file::history(&self.top_level, path, committed_as).map(Answer::File)
+            }
             Query::Commit(sha) => history::commit(&self.top_level, sha).map(Answer::Commit),
             Query::Branch(name) => history::branch(self, name).map(Answer::Branch),
             Query::Worktree(path) => worktrees::detail(self, path).map(Answer::Worktree),

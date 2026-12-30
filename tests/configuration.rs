@@ -67,6 +67,7 @@ fn wait_for_selected(terminal: &mut Terminal, row: &str) {
     });
 }
 
+const CONTROL_F: &str = "\x06";
 const CONTROL_K: &str = "\x0b";
 const CONTROL_N: &str = "\x0e";
 const CONTROL_P: &str = "\x10";
@@ -129,7 +130,7 @@ back = ["ctrl+b"]
     );
     let repository = repository();
     let mut terminal = settings.open(&repository.root());
-    terminal.wait_for("  Ctrl-P Ctrl-N select   → open   ? keys   y copy   Esc close");
+    terminal.wait_for("  Ctrl-P Ctrl-N select   → open   / search   ? keys   y copy   Esc close");
     wait_for_selected(&mut terminal, "a.txt");
     terminal.press(key::RIGHT);
     terminal.wait_for("  Ctrl-P Ctrl-N select   → open   Ctrl-B back   ? keys   y copy   q close");
@@ -177,7 +178,7 @@ help = ["ctrl+k"]
     );
     let repository = repository();
     let mut terminal = settings.open(&repository.root());
-    terminal.wait_for("→ open   Ctrl-K keys   y copy");
+    terminal.wait_for("→ open   / search   Ctrl-K keys   y copy");
     wait_for_selected(&mut terminal, "a.txt");
     terminal.press(CONTROL_N);
     terminal.press("?");
@@ -209,11 +210,84 @@ fn without_a_key_the_list_of_keys_does_not_open() {
     let settings = Settings::new("[keys]\nhelp = []\n");
     let repository = repository();
     let mut terminal = settings.open(&repository.root());
-    terminal.wait_for("→ open   y copy");
+    terminal.wait_for("→ open   / search   y copy");
     wait_for_selected(&mut terminal, "a.txt");
     terminal.press("?");
     terminal.press("y");
     terminal.wait_for("Copied a.txt");
+}
+
+/// Copying tells that `/`, pressed before it, has opened nothing.
+#[test]
+fn the_search_opens_with_its_own_key_and_with_no_other() {
+    let settings = Settings::new("[keys]\nsearch = ['ctrl+f', 'f']\n");
+    let repository = repository();
+    let mut terminal = settings.open(&repository.root());
+    terminal.wait_for("→ open   Ctrl-F search   ? keys   y copy");
+    wait_for_selected(&mut terminal, "a.txt");
+    terminal.press("/");
+    terminal.press("y");
+    terminal.wait_for("Copied a.txt");
+    terminal.press(CONTROL_F);
+    terminal.wait_for("  /▏");
+    // The second key is a letter, and letters are text now. The first one does nothing here.
+    terminal.press("f");
+    terminal.press(CONTROL_F);
+    terminal.press("\x7fb.t");
+    terminal.wait_for("  /b.t▏");
+    wait_for_selected(&mut terminal, "b.txt");
+}
+
+#[test]
+fn without_a_key_the_search_does_not_open() {
+    for (settings, footer, key, then) in [
+        ("search = []", "→ open   ? keys", "/y", "Copied a.txt"),
+        ("refresh = ['/']", "→ open   ? keys", "/", "Refreshed"),
+        (
+            "search = ['y']",
+            "→ open   y search   ? keys   Esc",
+            "y",
+            "  /▏",
+        ),
+    ] {
+        let settings = Settings::new(format!("[keys]\n{settings}\n"));
+        let repository = repository();
+        let mut terminal = settings.open(&repository.root());
+        terminal.wait_for(footer);
+        wait_for_selected(&mut terminal, "a.txt");
+        terminal.press(key);
+        terminal.wait_for(then);
+    }
+}
+
+/// `l` opens a row elsewhere. `Esc` has no action in this file and clears the search all the same.
+#[test]
+fn keys_that_are_no_text_do_what_the_file_says_while_a_person_types() {
+    let settings = Settings::new(
+        r#"
+[keys]
+open = ["l", "ctrl+f"]
+back_or_close = ["ctrl+k"]
+"#,
+    );
+    let repository = repository();
+    let mut terminal = settings.open(&repository.root());
+    terminal.wait_for("l open");
+    wait_for_selected(&mut terminal, "a.txt");
+    for clear in [key::ESCAPE, CONTROL_K] {
+        terminal.press("/l");
+        terminal
+            .wait_for("type to narrow   ↑↓ select   Ctrl-F open   Tab next section   Esc clear");
+        terminal.wait_for("  /l▏");
+        terminal.press("\x7fc.txt");
+        wait_for_selected(&mut terminal, "c.txt");
+        terminal.press(CONTROL_F);
+        terminal.wait_for("This file has no commit yet");
+        terminal.press(key::LEFT);
+        terminal.wait_for("  /c.txt▏");
+        terminal.press(clear);
+        terminal.wait_for("CHANGES 3");
+    }
 }
 
 /// A color for both backgrounds, an RGB color, and one color for each.
@@ -404,7 +478,7 @@ const MISTAKES: &[(&[u8], usize, &str)] = &[
         b"[keys]\ndown = []\nopne = [\"o\"]\n",
         3,
         "hiroen has no action \"opne\", only up, down, page_up, page_down, first, last, next_section, \
-         previous_section, open, back, back_or_close, close, copy, refresh, help",
+         previous_section, open, back, back_or_close, close, copy, refresh, search, help",
     ),
     (
         b"keys = [\"j\"]\n",
@@ -723,7 +797,7 @@ fn ends_with_only(settings: &Settings, message: &str) {
     terminal.wait_for_exit();
 }
 
-const ACTIONS: [&str; 15] = [
+const ACTIONS: [&str; 16] = [
     "up",
     "down",
     "page_up",
@@ -738,6 +812,7 @@ const ACTIONS: [&str; 15] = [
     "close",
     "copy",
     "refresh",
+    "search",
     "help",
 ];
 

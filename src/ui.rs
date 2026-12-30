@@ -2,7 +2,10 @@
 
 use std::slice;
 
-use ratatui::{buffer::Buffer, layout::Rect};
+use ratatui::{
+    buffer::Buffer,
+    layout::{Position, Rect},
+};
 
 use crate::{
     app::{Footer, View},
@@ -50,11 +53,66 @@ pub fn draw(buffer: &mut Buffer, view: &View, theme: &Theme) {
     for rule in areas.rules {
         canvas.rule(rule);
     }
+    let mut body = areas.body;
+    if let Some(text) = view.search {
+        let [line, rest] = first_line(body);
+        let line = within_margins(line);
+        let mark = Span::new(Role::Bar, "▏");
+        let spans = [typed(text, line.width).as_slice(), &[mark]].concat();
+        canvas.put(line, &spans, None);
+        body = rest;
+    }
     let rows = view.rows.iter().enumerate().skip(view.top);
-    for (line, (index, row)) in areas.body.rows().zip(rows) {
+    for (line, (index, row)) in body.rows().zip(rows) {
         canvas.row(line, row, view.selected == Some(index));
     }
-    canvas.footer(areas.footer, view, areas.body.height);
+    canvas.footer(areas.footer, view, body.height);
+}
+
+/// Where the text of a search ends. A terminal shows there what an input method is composing.
+pub fn cursor(area: Rect, view: &View) -> Option<Position> {
+    let text = view.search?;
+    let [line, _] = first_line(body(area));
+    let line = within_margins(line);
+    if line.is_empty() {
+        return None;
+    }
+    let spans = typed(text, line.width);
+    let width: usize = spans.iter().map(|span| text::width(span.text())).sum();
+    let last = line.right() - 1;
+    let end = usize::from(line.x) + width;
+    Some(Position::new(
+        u16::try_from(end).map_or(last, |end| end.min(last)),
+        line.y,
+    ))
+}
+
+/// The slash and what is typed after it, in all but the last of `width` columns. Of a longer text
+/// the end shows, where a person types.
+fn typed(text: &str, width: u16) -> [Span; 2] {
+    let room = usize::from(width).saturating_sub(2);
+    let text = text::clean(text);
+    let (dots, end) = if text::width(&text) > room {
+        ("…", text::suffix(&text, room.saturating_sub(1)))
+    } else {
+        ("", text.as_str())
+    };
+    [
+        Span::new(Role::Dim, format!("/{dots}")),
+        Span::new(Role::Plain, end),
+    ]
+}
+
+/// The first line of `area` and what is below it. Without a line both are empty.
+fn first_line(area: Rect) -> [Rect; 2] {
+    let height = area.height.min(1);
+    let line = Rect { height, ..area };
+    let rest = Rect {
+        y: area.y + height,
+        height: area.height - height,
+        ..area
+    };
+    [line, rest]
 }
 
 struct Canvas<'a> {

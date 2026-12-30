@@ -360,6 +360,16 @@ pub(super) fn single_number<T: FromStr>(output: &[u8]) -> Result<T, Malformed> {
     number(output.trim_ascii_end())
 }
 
+/// `git ls-files -z`
+pub(super) fn paths(output: &[u8]) -> Result<Vec<RepoPath>, Malformed> {
+    let mut fields = Fields::new(output);
+    let mut paths = Vec::new();
+    while !fields.is_empty() {
+        paths.push(fields.path()?);
+    }
+    Ok(paths)
+}
+
 /// Commits without their refs, which git log does not know as exactly as for-each-ref does.
 pub(super) fn commits(output: &[u8]) -> Result<Vec<Commit>, Malformed> {
     let mut fields = Fields::new(output);
@@ -379,19 +389,74 @@ fn commit(fields: &mut Fields) -> Result<Commit, Malformed> {
         time: number::<Timestamp>(fields.next()?)?,
         refs: Vec::new(),
         subject: fields.text()?,
+        body: fields.text()?.trim_end().to_owned(),
     })
 }
 
-/// One commit, its message without the subject, and its files.
-pub(super) fn commit_with_files(
-    output: &[u8],
-) -> Result<(Commit, String, Vec<DiffEntry>), Malformed> {
+/// A commit of `git log --raw`, without its refs.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct LoggedCommit {
+    pub(super) commit: Commit,
+    /// Empty for a merge that has each file as one of its parents has it.
+    pub(super) files: Vec<LoggedFile>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct LoggedFile {
+    pub(super) path: RepoPath,
+    pub(super) source: Option<Source>,
+}
+
+/// What git takes a new name for.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    RenamedFrom(RepoPath),
+    CopiedFrom(RepoPath),
+}
+
+/// `git log --raw -z`
+pub(super) fn commits_with_names(output: &[u8]) -> Result<Vec<LoggedCommit>, Malformed> {
+    let mut fields = Fields::new(output);
+    let mut commits = Vec::new();
+    while !fields.is_empty() {
+        let commit = commit(&mut fields)?;
+        // Between the message and the files stands a newline, or a NUL if the commit is a merge.
+        if let [b'\n' | 0, rest @ ..] = fields.rest {
+            fields.rest = rest;
+        }
+        let mut files = Vec::new();
+        while fields.rest.starts_with(b":") {
+            files.push(logged_file(&mut fields)?);
+        }
+        commits.push(LoggedCommit { commit, files });
+    }
+    Ok(commits)
+}
+
+/// A line as in `raw_entry`. That of a merge starts with a colon for each parent and has a mode, an
+/// object and a letter for each, but only the present name.
+fn logged_file(fields: &mut Fields) -> Result<LoggedFile, Malformed> {
+    let line = fields.next()?;
+    let is_merge = line.starts_with(b"::");
+    let status = line.rsplit(|&byte| byte == b' ').next().unwrap_or(line);
+    let source = match status.first() {
+        Some(b'R') if !is_merge => Some(Source::RenamedFrom(fields.path()?)),
+        Some(b'C') if !is_merge => Some(Source::CopiedFrom(fields.path()?)),
+        _ => None,
+    };
+    Ok(LoggedFile {
+        path: fields.path()?,
+        source,
+    })
+}
+
+/// One commit and its files.
+pub(super) fn commit_with_files(output: &[u8]) -> Result<(Commit, Vec<DiffEntry>), Malformed> {
     let mut fields = Fields::new(output);
     let commit = commit(&mut fields)?;
-    let body = fields.text()?.trim_end().to_owned();
     // An empty line comes between the message and the files.
     let files = fields.rest.strip_prefix(b"\n").unwrap_or(fields.rest);
-    Ok((commit, body, diff_entries(files)?))
+    Ok((commit, diff_entries(files)?))
 }
 
 /// The first best common ancestor in what `git rev-parse one...other` prints: both commits,

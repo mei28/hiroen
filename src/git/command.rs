@@ -27,6 +27,8 @@ pub(super) enum Read<'a> {
     /// HEAD alone, when it has a commit.
     Head,
     Worktrees,
+    /// The names in the index.
+    TrackedFiles,
     /// Where git keeps this work tree's own files, and where the whole repository's.
     GitDirectories,
     /// The commits of `tip`, newest first.
@@ -34,6 +36,15 @@ pub(super) enum Read<'a> {
         tip: &'a Sha,
         without: Option<&'a Sha>,
         limit: Option<usize>,
+    },
+    /// Every commit of HEAD, newest first. Fails before the first one. It asks for no `tip`, so it can
+    /// run beside the read that tells whether there is one.
+    HeadLog,
+    /// The commits of `tip` that changed one file, each with what it did to the file, and all merges.
+    /// git goes on past a rename, and past a copy too.
+    FileLog {
+        tip: &'a Sha,
+        path: &'a RepoPath,
     },
     CommitCount {
         tip: &'a Sha,
@@ -158,8 +169,7 @@ const COMMIT_OPTIONS: [&str; 2] = ["--diff-merges=first-parent", "--root"];
 const LIST_FILES: [&str; 3] = ["--raw", "--numstat", "-z"];
 
 /// One [`crate::model::Commit`] without its refs. `-z` ends each with a NUL of its own.
-const COMMIT_FORMAT: &str = "--format=tformat:%H%x00%h%x00%P%x00%an%x00%ct%x00%s";
-const COMMIT_WITH_BODY_FORMAT: &str = "--format=tformat:%H%x00%h%x00%P%x00%an%x00%ct%x00%s%x00%b";
+const COMMIT_FORMAT: &str = "--format=tformat:%H%x00%h%x00%P%x00%an%x00%ct%x00%s%x00%b";
 
 const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00\
      %(committerdate:unix)%00%(contents:subject)%00";
@@ -212,6 +222,8 @@ impl Read<'_> {
             ]),
             Read::Head => words(["for-each-ref", "--include-root-refs", REF_FORMAT, "HEAD"]),
             Read::Worktrees => words(["worktree", "list", "--porcelain", "-z"]),
+            // A file with a conflict has up to three entries.
+            Read::TrackedFiles => words(["ls-files", "-z", "--deduplicate"]),
             Read::GitDirectories => words([
                 "rev-parse",
                 "--path-format=absolute",
@@ -222,17 +234,18 @@ impl Read<'_> {
                 tip,
                 without,
                 limit,
-            } => {
-                let limit = limit.map(|limit| format!("--max-count={limit}"));
-                let without = without.map(|commit| format!("^{}", commit.as_str()));
-                words(["log", "-z", "--no-color", COMMIT_FORMAT])
-                    .into_iter()
-                    .chain(limit.map(OsString::from))
-                    .chain(words(["--end-of-options", tip.as_str()]))
-                    .chain(without.map(OsString::from))
-                    .chain(words(["--"]))
-                    .collect()
-            }
+            } => log(tip.as_str(), without, limit),
+            Read::HeadLog => log("HEAD", None, None),
+            Read::FileLog { tip, path } => [
+                words(["log", "-z", "--follow", COMMIT_FORMAT]),
+                words(DIFF_OPTIONS),
+                // Names a file in a merge only if it differs from that of every parent. The root commit
+                // names its files only when the configuration says so.
+                words(["--diff-merges=combined", "--root"]),
+                words(["--raw", "--end-of-options", tip.as_str(), "--"]),
+                names(&[path]),
+            ]
+            .concat(),
             Read::CommitCount { tip } => words([
                 "rev-list",
                 "--count",
@@ -262,7 +275,7 @@ impl Read<'_> {
                 "--",
             ]),
             Read::Commit(commit) => [
-                words(["show", COMMIT_WITH_BODY_FORMAT]),
+                words(["show", COMMIT_FORMAT]),
                 words(COMMIT_OPTIONS),
                 words(DIFF_OPTIONS),
                 words(LIST_FILES),
@@ -292,6 +305,18 @@ impl Read<'_> {
             Read::ContentNames { paths } => [words(["hash-object", "--"]), names(paths)].concat(),
         }
     }
+}
+
+fn log(tip: &str, without: Option<&Sha>, limit: Option<usize>) -> Vec<OsString> {
+    let limit = limit.map(|limit| format!("--max-count={limit}"));
+    let without = without.map(|commit| format!("^{}", commit.as_str()));
+    words(["log", "-z", "--no-color", COMMIT_FORMAT])
+        .into_iter()
+        .chain(limit.map(OsString::from))
+        .chain(words(["--end-of-options", tip]))
+        .chain(without.map(OsString::from))
+        .chain(words(["--"]))
+        .collect()
 }
 
 fn diff<const N: usize>(

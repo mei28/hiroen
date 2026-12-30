@@ -1,6 +1,10 @@
 //! Measures what the contract sets a target for, on a repository given by path:
 //! `just bench ~/dotfiles`. Times run from the key press to the last byte that completes the
 //! screen, seen from the terminal's side.
+//!
+//! With a text after the path it times a search for it instead, and the page of the first file that
+//! is found: `cargo bench --bench latency -- ~/dotfiles nvim`. Each letter has to change a number in
+//! the headings, because that is how the end of a search shows on the screen.
 
 #[path = "../tests/pty/mod.rs"]
 mod pty;
@@ -17,11 +21,16 @@ const RUNS: usize = 20;
 const IDLE: Duration = Duration::from_secs(31);
 
 fn main() {
-    let directory = std::env::args()
+    let mut arguments = std::env::args()
         .skip(1)
-        .find(|argument| !argument.starts_with("--"))
+        .filter(|argument| !argument.starts_with("--"));
+    let directory = arguments
+        .next()
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
     println!("{} ({RUNS} runs, {ROWS} rows)", directory.display());
+    if let Some(text) = arguments.next() {
+        return search(&directory, &text);
+    }
 
     let mut open = Vec::new();
     let mut into_diff = Vec::new();
@@ -71,14 +80,73 @@ fn open_last_worktree(terminal: &mut Terminal) -> Duration {
     }) - pressed
 }
 
+/// The first letter right after `/`, when git is still answering, and once more when it has answered.
+/// Then the other letters, and the page of the first file.
+fn search(directory: &Path, text: &str) {
+    let mut at_once = Vec::new();
+    let mut first = Vec::new();
+    let mut others = Vec::new();
+    let mut into_file = Vec::new();
+    let mut back = Vec::new();
+    let letters: Vec<String> = text.chars().map(String::from).collect();
+    for _ in 0..RUNS {
+        let mut terminal = Terminal::open(directory, &[]);
+        terminal.wait_for("WORKTREES");
+        terminal.settle(Duration::from_millis(100));
+        terminal.press("/");
+        at_once.push(time_letter(&mut terminal, &letters[0]));
+        terminal.press(key::ESCAPE);
+        terminal.wait_for("CHANGES");
+        terminal.press("/");
+        terminal.settle(Duration::from_millis(300));
+        first.push(time_letter(&mut terminal, &letters[0]));
+        for letter in &letters[1..] {
+            others.push(time_letter(&mut terminal, letter));
+        }
+        let pressed = Instant::now();
+        terminal.press(key::RIGHT);
+        let is_open = |screen: &str| screen.contains(" › ") && screen.contains("  COMMITS ");
+        into_file.push(terminal.wait_until("the page of a file", is_open) - pressed);
+        back.push(time(&mut terminal, key::LEFT, "  FILES "));
+        terminal.press("\x03");
+        terminal.wait_for_exit();
+    }
+    report("/ and a letter at once", at_once);
+    report("the first letter, later", first);
+    if !others.is_empty() {
+        report("each letter after it", others);
+    }
+    report("→ first file", into_file);
+    report("← to the search", back);
+}
+
+/// From the key to the rows it leaves. The letter itself can be on the screen before them.
+fn time_letter(terminal: &mut Terminal, letter: &str) -> Duration {
+    let headings = |screen: &str| -> Vec<String> {
+        let lines = screen.lines().filter(|line| {
+            let names = ["  FILES ", "  COMMITS ", "  BRANCHES ", "  WORKTREES "];
+            names.iter().any(|name| line.starts_with(name))
+        });
+        lines.map(str::to_owned).collect()
+    };
+    let before = headings(&terminal.text());
+    let pressed = Instant::now();
+    terminal.press(letter);
+    terminal.wait_until("other matches", |screen| {
+        let now = headings(screen);
+        !now.is_empty() && now != before && !screen.contains("  CHANGES ")
+    }) - pressed
+}
+
 fn report(name: &str, mut times: Vec<Duration>) {
     times.sort();
     let ms = |time: Duration| time.as_secs_f64() * 1e3;
     println!(
-        "{name:<28} median {:6.1} ms   min {:6.1}   max {:6.1}",
+        "{name:<28} median {:6.1} ms   min {:6.1}   max {:6.1}   ({} times)",
         ms(times[times.len() / 2]),
         ms(times[0]),
         ms(times[times.len() - 1]),
+        times.len(),
     );
 }
 

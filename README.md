@@ -42,6 +42,7 @@ These are the standard keys. The [configuration](#configuration) can change them
 | `g`, `G` | First, last row |
 | `y` | Copy the path of a file or worktree, `path:line` in a diff, the full SHA of a commit, or the name of a branch |
 | `r` | Read again now |
+| `/` | [Find](#finding-something) a file, a commit, a branch or a worktree |
 | `?` | Show every key that works now. `?` again leads back, and so do `←` and `Esc` |
 | `Esc` | Back, or close on the first screen |
 | `q`, `Ctrl-C` | Close |
@@ -50,6 +51,27 @@ A click selects a row, a click on the selected row opens it, and the wheel moves
 
 `y` asks the terminal to set the clipboard (OSC 52) and starts no program. A terminal that does not
 support OSC 52, such as macOS Terminal, ignores the request, and hiroen cannot tell.
+
+### Finding something
+
+`/` opens a line above the rows, and each letter you type narrows them. Upper and lower case count as the
+same. Of several words, all have to match.
+
+On the first screen `/` looks through more than the page shows:
+
+- every file that git tracks and every new file, by path. Files with a match in the name come before those
+  where only a folder matches
+- every commit of the current branch, by title, body and author, and by the start of its SHA
+- every branch by name, and every worktree by branch and path
+
+On any other page it looks through the rows of that page. A diff has no search.
+
+While you type, every character is text, `q` and `?` included. The arrows, `Enter`, `Tab` and keys with
+`Ctrl` do what they do elsewhere. After `→` on a result, `←` leads back to the same text and row. `Esc` ends
+the search and stays on the selected row if the page has it.
+
+A file opens on a page of its own. It lists the commits that changed the file, also under earlier names.
+`→` on a commit shows what it changed in that file alone.
 
 ## Installation
 
@@ -155,6 +177,10 @@ another action. An empty list, as in `refresh = []`, leaves an action without a 
 bottom of the screen show the first key of an action. The list that `?` opens shows all keys of every
 action, and `no key` where there is none.
 
+While you type into a [search](#finding-something), a character is text, also if the file gives it to an
+action. Keep another key for the actions that you need there, such as `down`. `Esc` always ends a search and
+`Backspace` always erases.
+
 A key is one character, or one of `up`, `down`, `left`, `right`, `enter`, `esc`, `tab`, `space`,
 `backspace`, `pageup` and `pagedown`. `ctrl+`, `alt+` and `shift+` can stand in front of it. For what
 Shift types, write the character: `G` and `?`, not `shift+g` and `shift+/`. On macOS, `alt+` works only in
@@ -214,6 +240,7 @@ back_or_close = ["esc"]             # closes hiroen on the first screen
 close = ["q"]
 copy = ["y"]
 refresh = ["r"]
+search = ["/"]                      # find something
 help = ["?"]                        # every key that works now
 
 [colors]
@@ -349,6 +376,10 @@ The film at the top was recorded in a theme with few colors. This is the first s
 - The base branch is the default branch of `origin`, or else `main`, or else `master`. git does not
   record which branch another one was started from.
 - Long lines are cut at the right edge, those of a commit message included.
+- `/` finds no deleted file by its name, and it does not look into files or diffs.
+- The history of a file ends where the file began as a copy of another one. It leaves out a merge that brings a
+  new name from another branch and changes the file as well. git older than 2.56 also leaves out edits that
+  another branch made under the old name after the rename.
 - A repository that is only found through `GIT_DIR` does not open. hiroen drops the inherited `GIT_`
   variables that could redirect git or make it write a trace.
 - A repository whose `core.worktree` names a folder below the one that holds `.git` shows git's error.

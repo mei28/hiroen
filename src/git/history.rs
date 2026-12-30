@@ -15,11 +15,19 @@ use crate::model::{
 
 /// Every commit of HEAD. Empty before the first one.
 pub(super) fn of_head(top_level: &Path) -> Result<Vec<Commit>, GitError> {
-    let refs = ask(top_level, Read::Refs, parse::refs)?;
-    match refs.head() {
-        Some(head) => commits(top_level, &refs, whole(&head.target)),
-        None => Ok(Vec::new()),
+    let (refs, commits) = thread::scope(|scope| {
+        let refs = scope.spawn(|| ask(top_level, Read::Refs, parse::refs));
+        let commits = ask(top_level, Read::HeadLog, parse::commits);
+        (joined(refs), commits)
+    });
+    let refs = refs?;
+    if refs.head().is_none() {
+        // The other answer is only that HEAD does not resolve.
+        return Ok(Vec::new());
     }
+    let mut commits = commits?;
+    refs.label(&mut commits);
+    Ok(commits)
 }
 
 fn whole(tip: &Sha) -> Read<'_> {
@@ -36,11 +44,10 @@ pub(super) fn commit(top_level: &Path, sha: &Sha) -> Result<CommitDetail, GitErr
         let detail = ask(top_level, Read::Commit(sha), parse::commit_with_files);
         (joined(refs), detail)
     });
-    let (mut commit, body, files) = detail?;
+    let (mut commit, files) = detail?;
     refs?.label(std::slice::from_mut(&mut commit));
     Ok(CommitDetail {
         commit,
-        body,
         files: changed_files(files),
     })
 }

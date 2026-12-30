@@ -32,6 +32,7 @@ pub fn commit(short: &str, age: i64, subject: &str) -> Commit {
         time: NOW - age,
         refs: vec![],
         subject: subject.into(),
+        body: String::new(),
     }
 }
 
@@ -196,6 +197,61 @@ pub fn overview() -> Overview {
     }
 }
 
+/// The files in the index: those that the overview lists as changed, and two that did not change.
+pub fn tracked() -> Vec<RepoPath> {
+    let paths = [
+        ".config/nix/pkgs/rex-explorer-float.patch",
+        ".config/nix/pkgs/rex-explorer.nix",
+        ".config/rex/explorer.lua",
+        ".config/rex/float.lua",
+        "docs/float/README.md",
+        "docs/rex.md",
+        "nvim/init.lua",
+    ];
+    paths.map(RepoPath::new).into()
+}
+
+/// Two commits that are too old for the overview.
+pub fn older() -> Vec<Commit> {
+    vec![
+        Commit {
+            body: "The lock of the last session was stale.\n\nSee the Float of 2019.".into(),
+            ..commit("1d0cf2a", 30 * DAY, "fix(nvim): start again")
+        },
+        Commit {
+            author: "Sakura Mori".into(),
+            ..commit("fe11aa0", 40 * DAY, "docs(nvim): name the plugins")
+        },
+    ]
+}
+
+/// The history of a file that got its name in the second commit.
+pub fn file_history() -> Vec<FileCommit> {
+    let found = |commit, path: &str, old_path: Option<&str>| FileCommit {
+        commit,
+        path: RepoPath::new(path),
+        old_path: old_path.map(RepoPath::new),
+    };
+    let [now, before] = [".config/rex/float.lua", ".config/rex/diffdeck.lua"];
+    vec![
+        found(
+            commit("5183bda", 2 * HOUR, "feat(rex): float over the window"),
+            now,
+            None,
+        ),
+        found(
+            commit("7f9ccd2", 3 * HOUR, "refactor(rex): move the float toggle"),
+            now,
+            Some(before),
+        ),
+        found(
+            commit("84b38cc", 20 * HOUR, "feat(rex): open DiffDeck"),
+            before,
+            None,
+        ),
+    ]
+}
+
 pub fn patch() -> Patch {
     let mut removed = line(LineKind::Removed, 10, 10, "    let width = 80;");
     removed.emphasis.push(16..18);
@@ -261,10 +317,16 @@ pub fn patch_between() -> Patch {
 }
 
 /// What git would answer. A test changes `overview`, `patch` or `failure` and refreshes.
+#[derive(Clone)]
 pub struct World {
     /// Its name in the header.
     pub repository: &'static str,
     pub overview: Overview,
+    pub tracked: Vec<RepoPath>,
+    /// The commits below the newest ones of the overview.
+    pub older: Vec<Commit>,
+    /// The commits of every file.
+    pub file_history: Vec<FileCommit>,
     /// The changes of every worktree but the current one.
     pub elsewhere: Vec<ChangedFile>,
     /// Of every worktree.
@@ -283,6 +345,9 @@ impl World {
         Self {
             repository: "dotfiles",
             overview: overview(),
+            tracked: tracked(),
+            older: older(),
+            file_history: file_history(),
             elsewhere: vec![file("src/tea.rs", ChangeKind::Modified, 1, 0)],
             lineage: lineage(),
             patch: patch(),
@@ -302,19 +367,25 @@ impl World {
         }
         Ok(match query {
             Query::Overview => Answer::Overview(self.overview.clone()),
+            Query::Contents => Answer::Contents(Contents {
+                tracked: self.tracked.clone(),
+                commits: [&self.overview.recent[..], &self.older].concat(),
+            }),
             Query::History => Answer::History(
                 (0..60)
                     .map(|n| commit(&format!("{n:07}"), n * DAY, &format!("commit number {n}")))
                     .collect(),
             ),
+            Query::File { .. } => Answer::File(self.file_history.clone()),
             Query::Commit(sha) => {
-                let mut commits = self.overview.recent.iter();
+                let mut commits = self.overview.recent.iter().chain(&self.older);
+                let found = commits.find(|commit| commit.sha == *sha).cloned();
+                let found = found.unwrap_or_else(|| commit(&sha.as_str()[..7], DAY, "a commit"));
                 Answer::Commit(CommitDetail {
-                    commit: commits
-                        .find(|commit| commit.sha == *sha)
-                        .cloned()
-                        .unwrap_or_else(|| commit(&sha.as_str()[..7], DAY, "a commit")),
-                    body: self.message.clone(),
+                    commit: Commit {
+                        body: self.message.clone(),
+                        ..found
+                    },
                     files: self.files.clone(),
                 })
             }

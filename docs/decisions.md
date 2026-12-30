@@ -1,7 +1,7 @@
 # Implementation decisions
 
-The contracts for the first version, the worktree page, the configuration file and the list of keys left
-some choices to the implementation. This file records each one, its reason, and the measurement behind it
+The contracts for the first version, the worktree page, the configuration file, the list of keys and the search
+left some choices to the implementation. This file records each one, its reason, and the measurement behind it
 where there is one.
 
 All measurements were taken on a MacBook Air (Apple M2, 8 cores, 24 GB), macOS 27.3, git 2.56.1, on
@@ -237,10 +237,81 @@ the worktree, and git fails instead. This has two costs:
 - `Ctrl-C` always stands beside `close`, because no file can take it away. Any other action without a key
   says `no key`.
 - `Esc` closes the list on the first screen too, where it otherwise closes hiroen.
-- The list has 20 rows, as many as a terminal of 24 lines shows of a page. In a smaller one it scrolls.
+- The list has 21 rows since `search` is one of them, and a terminal of 24 lines shows 20 of a page. There, and
+  in a smaller one, it scrolls. `help` is the row below the edge, and whoever sees the list has just used it.
 - `? keys` took the place of `Tab next section` in the footer. With both, the standard hints of an opened
   page take 74 columns. A terminal of 80 columns has 70 for them beside `100%`, so the end of `q close`
   would be cut. `Tab` is in the list.
+
+## The search
+
+- `/` reads the names of all files and the messages of all commits once, and each letter narrows them in
+  memory. The other way was to ask git again for each letter. That starts programs on a key that opens
+  nothing, and `git log --grep` cannot say that each word may be in the title, the body, the author or the SHA.
+- The read happens on `/` and not before, so hiroen costs the same as before for a person who never searches.
+  Letters show at once while git still answers.
+- Every commit now comes with its body, also where nothing searches it. On a repository of 5,000 commits
+  `git log` took 39.5 ms without the bodies and 39.2 ms with them (median of 12). A commit is then found by the
+  same four things on every page.
+- With nothing typed the page keeps its rows. The first screen changes to files and commits with the first
+  letter.
+- `/` works on every page except a diff. The contract names the first screen, the history and the page of a
+  file. The page of a commit, a branch or a worktree has the same kinds of rows, so the same code narrows them.
+- A SHA counts from its start, as a person copies it. Anywhere in it, two letters such as `fe` would find about
+  every seventh commit.
+- A file counts by its path, a branch by its name, a worktree by its branch and the path that the row shows. The
+  title beside a branch does not count, because its commit is found under `COMMITS`.
+- Files with more of the words in their name come first, and otherwise files are in the order of their paths.
+  Everything else keeps its order.
+- After each change of the text the first row is selected, so that `Enter` opens the best match.
+- `Esc` ends the search and Backspace erases, whatever the configuration says. Without a fixed key a file could
+  leave a person in a search with no way out but `Ctrl-C`. Any other key that is no text does what the file says.
+  A letter that a file gives to an action is text during a search, and the footer then names another key of
+  that action.
+- `Esc` goes to the selected row if the page has it. A file from the search is the same file under `CHANGES`.
+- During a search hiroen asks the terminal to mark pasted text (bracketed paste). A line break in it would
+  otherwise be `Enter` and open a row. hiroen turns this off again when the search ends, so a paste elsewhere is
+  what it was before.
+- The hidden cursor stands at the end of the text, for terminals that show there what an input method is still
+  composing. The place of the cursor is tested. It was not tried with an input method.
+- The list of keys has 21 rows with `search`, one more than a terminal of 24 lines shows, so it scrolls there.
+
+## The history of a file
+
+- It comes from `git log --follow`. The page lists all commits and has no row that leads to more of them.
+- A merge is listed only if the file in it differs from that of every parent, as after a conflict. `git log`
+  without `--follow` has the same rule. `--follow` alone leaves out all merges, so hiroen adds
+  `--diff-merges=combined`.
+- One kind of merge is still missing: if the other branch brings the new name and the merge changes the file as
+  well, git names no file for it. Seen with 2.49 and 2.56.1. The commits of both branches are there.
+- `--follow` goes on into the file that this one was copied from, and takes every new empty file for a copy of
+  another empty one. hiroen ends the history at the copy. The same commit has an `A` beside the file on the
+  page of the commit.
+- git before 2.56 keeps one name for all branches. It leaves out an edit under the old name if another branch
+  made it after the rename. Seen with 2.49, 2.50, 2.53, 2.54 and 2.55, and not with 2.56.1.
+- If a rename is staged and not committed, the page has the history of the old name.
+- A commit on the page opens under the name that the file had in it.
+
+### What a search costs
+
+Measured on 2026-12-29 on two repositories made for it with `git fast-import`. Both have 5,000 commits and 202
+renames. `cargo bench --bench latency -- <path> 3333`, 20 runs, 120 columns and 40 rows, load average 4 to 7, from
+the key to the frame that has the matches:
+
+| Action | 2,400 files, median | max | 20,000 files, median | max |
+|---|---|---|---|---|
+| the first letter, typed right after `/` | 53.7 ms | 55.3 ms | 63.9 ms | 66.3 ms |
+| the first letter, after the read | 4.6 ms | 6.4 ms | 11.3 ms | 14.4 ms |
+| each letter after it (60 letters) | 3.4 ms | 6.2 ms | 6.7 ms | 10.5 ms |
+| `→` on the first file | 82.6 ms | 89.0 ms | 110.7 ms | 114.2 ms |
+
+The first row is the time of git, and a pause makes git slower. After 0.3 seconds of rest, on 2,400 files and
+without a pause between `/` and the letter, the median was 88 and 87 ms in two series of 25. One of the 50 took
+longer than 100 ms, namely 130. The letter itself was on the screen within 5 ms. With 80 ms between the two keys
+the matches took 7.8 ms, at most 12.2 (25 runs).
+
+For this row `git log` starts beside `git for-each-ref` and does not wait for the commit of HEAD. Before that
+the same two series had medians of 93 and 96 ms.
 
 ## Where hiroen differs from the HTML mock
 

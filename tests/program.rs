@@ -304,6 +304,16 @@ const KEYS_THAT_STAY: [&str; 13] = [
     "y",
 ];
 
+/// Those that work while a person types. The last one selects the first row if there is one section.
+const KEYS_THAT_ARE_NO_TEXT: [&str; 6] = [
+    key::DOWN,
+    key::PAGE_DOWN,
+    key::TAB,
+    key::UP,
+    key::PAGE_UP,
+    key::BACK_TAB,
+];
+
 /// Returns when hiroen has handled every key. Each message replaces the other one, so neither can
 /// be left over from an earlier page.
 fn press_all(terminal: &mut Terminal) {
@@ -466,9 +476,42 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
     press_all(&mut terminal);
     terminal.press(key::LEFT);
     terminal.wait_for("CHANGED SINCE MAIN");
+    terminal.press(key::LEFT);
+    terminal.wait_for("WORKTREES");
 
-    // Past at least one refresh that nobody asked for.
+    // A search, and from there a file, one of its commits, and a file without any.
+    terminal.press("/lib.rs");
+    terminal.wait_for("FILES 1");
+    for key in KEYS_THAT_ARE_NO_TEXT {
+        terminal.press(key);
+    }
+    terminal.press(key::RIGHT);
+    terminal.wait_for("COMMITS 60");
+    press_all(&mut terminal);
+    terminal.press(key::RIGHT);
+    terminal.wait_for("let step = 60");
+    press_all(&mut terminal);
+    terminal.press(key::LEFT);
+    terminal.wait_for("COMMITS 60");
+    terminal.press("/no such step");
+    terminal.wait_for("Nothing matches");
+    terminal.press(key::ESCAPE);
+    terminal.wait_for("COMMITS 60");
+    terminal.press(key::LEFT);
+    terminal.wait_for("/lib.rs▏");
+    terminal.press(&"\x7f".repeat(6));
+    terminal.press("部屋");
+    terminal.wait_for("/部屋▏");
+    terminal.wait_for("FILES 1");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("This file has no commit yet");
+    terminal.press(key::LEFT);
+    terminal.wait_for("/部屋▏");
+
+    // Past at least one refresh that nobody asked for, which reads for the search too.
     terminal.settle(Duration::from_millis(5500));
+    terminal.press(key::ESCAPE);
+    terminal.wait_for("WORKTREES");
     terminal.press("q");
     assert!(terminal.wait_for_exit().success());
 
@@ -484,6 +527,7 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
         "diff",
         "for-each-ref",
         "worktree",
+        "ls-files",
         "log",
         "rev-list",
         "merge-base",
@@ -557,6 +601,46 @@ fn a_key_starts_git_only_to_open_a_page() {
     let mut started = fixture.started().split_off(before);
     started.sort();
     assert_eq!(started, ["diff", "for-each-ref"]);
+}
+
+#[test]
+fn a_search_asks_git_once_and_its_letters_ask_nothing() {
+    let fixture = Fixture::new();
+    let mut terminal = fixture.open();
+    // The next refresh is at least five seconds away from this one.
+    terminal.press("r");
+    terminal.wait_for("Refreshed");
+    let started_since = |before: usize| {
+        let mut started = fixture.started().split_off(before);
+        started.sort();
+        started
+    };
+    let before = fixture.started().len();
+    terminal.press("/l");
+    terminal.wait_for("FILES");
+    terminal.settle(Duration::from_millis(100));
+    assert_eq!(started_since(before), ["for-each-ref", "log", "ls-files"]);
+
+    let before = fixture.started().len();
+    for text in ["i", "b", ".", "rs", "\x7f\x7f", "rs"] {
+        terminal.press(text);
+        terminal.settle(Duration::from_millis(20));
+    }
+    for key in KEYS_THAT_ARE_NO_TEXT {
+        terminal.press(key);
+    }
+    terminal.wait_for("/lib.rs▏");
+    terminal.settle(Duration::from_millis(300));
+    assert_eq!(started_since(before), [] as [String; 0]);
+
+    terminal.press(key::RIGHT);
+    terminal.wait_for("COMMITS 60");
+    terminal.press(key::LEFT);
+    terminal.wait_for("/lib.rs▏");
+    terminal.press(key::ESCAPE);
+    terminal.wait_for("WORKTREES");
+    terminal.settle(Duration::from_millis(100));
+    assert_eq!(started_since(before), ["for-each-ref", "log"]);
 }
 
 #[test]
@@ -649,6 +733,26 @@ fn japanese_names_keep_the_right_column_in_line() {
     assert_eq!(changes, [changes[0]; 4]);
     let commits = ["広縁に椅子", "feat: step 60"].map(|row| terminal.last_filled_column(row));
     assert_eq!(commits, [changes[0]; 2]);
+}
+
+#[test]
+fn japanese_files_and_commits_are_found_and_stay_in_line() {
+    let fixture = Fixture::new();
+    let mut terminal = fixture.open();
+    let edge = terminal.last_filled_column("feat: step 60");
+    terminal.press("/障子");
+    terminal.wait_for("  /障子▏");
+    terminal.wait_for("FILES 1");
+    assert!(terminal.selected().ends_with("縁側/障子.txt"));
+    terminal.press("\x7f\x7f広縁　FEAT");
+    terminal.wait_for("COMMITS 1");
+    assert_eq!(terminal.last_filled_column("広縁に椅子"), edge);
+    // Beside a commit in Latin letters.
+    terminal.press(&"\x7f".repeat(7));
+    terminal.press("feat");
+    terminal.wait_for("COMMITS 61");
+    let commits = ["広縁に椅子", "feat: step 60"].map(|row| terminal.last_filled_column(row));
+    assert_eq!(commits, [edge; 2]);
 }
 
 #[test]

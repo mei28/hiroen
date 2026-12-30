@@ -360,6 +360,157 @@ fn a_new_window_size_is_used_at_once() {
     terminal.end().unwrap();
 }
 
+/// `j`, `q`, `g`, `?`, `/` and the space are keys everywhere else.
+#[test]
+fn letters_are_text_while_a_person_types_and_other_keys_do_their_work() {
+    let mut terminal = Terminal::start(false);
+    terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
+    terminal.send(b"/");
+    terminal.wait_until("the line for the text", |t| t.text().contains("  /▏"));
+    terminal.send(b"jqg?/ y");
+    terminal.wait_until("the text", |t| t.text().contains("  /jqg?/ y▏"));
+    terminal.wait_until("no match", |t| t.text().contains("Nothing matches"));
+    terminal.send(&b"\x7f".repeat(9));
+    terminal.wait_until("the empty line", |t| t.text().contains("  /▏"));
+    terminal.send(b"rex");
+    terminal.wait_until("the matches", |t| t.text().contains("FILES 6"));
+    terminal.send(b"\x1b[B");
+    terminal.wait_until("the second file", |t| {
+        t.selected().contains("rex-explorer.nix")
+    });
+    terminal.send(b"\t");
+    terminal.wait_until("the first commit", |t| t.selected().contains("c710ad5"));
+    terminal.send(b"\r");
+    terminal.wait_until("its page", |t| t.text().contains("› COMMIT  c710ad5"));
+    terminal.send(b"\x1b[D");
+    terminal.wait_until("the search again", |t| {
+        t.text().contains("  /rex▏") && t.selected().contains("c710ad5")
+    });
+    terminal.send(b"\x1b");
+    terminal.wait_until("the overview again", |t| {
+        t.text().contains("CHANGES 6") && t.selected().contains("c710ad5")
+    });
+    terminal.send(b"/\x03");
+    terminal.end().unwrap();
+}
+
+/// The line break would open the first match, and the tab would go to the next section.
+#[test]
+fn a_pasted_text_is_text_with_its_line_breaks_and_tabs() {
+    let mut terminal = Terminal::start(false);
+    terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
+    terminal.send(b"/");
+    terminal.wait_until("the line for the text", |t| t.text().contains("  /▏"));
+    terminal.send(b"\x1b[200~rex\r\nfl");
+    // The rest comes with another read.
+    terminal.wait_until("the start", |t| t.text().contains("  /rex  fl▏"));
+    terminal.send(b"oat\tlua\r\x1b[201~");
+    terminal.wait_until("the end", |t| t.text().contains("  /rex  float lua ▏"));
+    terminal.wait_until("the match", |t| t.text().contains("FILES 1"));
+    assert_eq!(
+        terminal.asked.load(Ordering::Relaxed),
+        2,
+        "the overview and what the search looks through"
+    );
+    // After the end, Enter is a key again.
+    terminal.send(b"\r");
+    terminal.wait_until("the file", |t| {
+        t.text().contains("› .config/rex/float.lua") && t.text().contains("COMMITS 3")
+    });
+    terminal.send(b"q");
+    terminal.end().unwrap();
+}
+
+#[test]
+fn a_paste_that_never_ends_leaves_escape_and_the_keys_after_it() {
+    let mut terminal = Terminal::start(false);
+    terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
+    terminal.send(b"/\x1b[200~rex\r");
+    terminal.wait_until("the text", |t| t.text().contains("  /rex ▏"));
+    terminal.send(b"\x1b");
+    terminal.wait_until("all rows", |t| t.text().contains("CHANGES 6"));
+    // Another search starts without it.
+    terminal.send(b"/float.lua");
+    terminal.wait_until("the match", |t| t.selected().contains("float.lua"));
+    terminal.send(b"\r");
+    terminal.wait_until("the file", |t| t.text().contains("COMMITS 3"));
+    terminal.send(b"\x1b[D");
+    terminal.wait_until("the search", |t| t.text().contains("  /float.lua▏"));
+    terminal.send(b"\x1b[200~x\x03");
+    terminal.end().unwrap();
+}
+
+/// hiroen has not asked for the marks then, and a terminal sends none. If they come anyway, what is
+/// between them is keys, as it always was.
+#[test]
+fn a_paste_without_a_search_is_keys() {
+    let mut terminal = Terminal::start(false);
+    terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
+    terminal.send(b"\x1b[200~jj\r");
+    terminal.wait_until("the diff", |t| {
+        t.text().contains("› .config/rex/explorer.lua") && t.text().contains("@@ 9")
+    });
+    assert!(!contains(&terminal.output(), b"\x1b[?2004"));
+    terminal.send(b"q");
+    terminal.end().unwrap();
+}
+
+#[test]
+fn the_terminal_marks_a_paste_only_while_a_search_is_shown() {
+    let mut terminal = Terminal::start(false);
+    let marks = |terminal: &Terminal| terminal.screen().screen().bracketed_paste();
+    terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
+    assert!(!marks(&terminal));
+    terminal.send(b"/rex");
+    terminal.wait_until("the matches", |t| t.text().contains("FILES 6"));
+    assert!(marks(&terminal));
+    terminal.send(b"\r");
+    terminal.wait_until("the file", |t| t.text().contains("COMMITS 3"));
+    assert!(!marks(&terminal), "a page without a search");
+    terminal.send(b"\x1b[D");
+    terminal.wait_until("the search", |t| t.text().contains("FILES 6"));
+    assert!(marks(&terminal));
+    terminal.send(b"\x1b");
+    terminal.wait_until("all rows", |t| t.text().contains("CHANGES 6"));
+    assert!(!marks(&terminal), "after the search");
+    terminal.send(b"/");
+    terminal.wait_until("another search", |t| t.text().contains("  /▏"));
+    assert!(marks(&terminal));
+    terminal.send(b"\x03");
+    terminal.end().unwrap();
+    terminal.wait_until("the end of the alternate screen", |t| {
+        !t.screen().screen().alternate_screen()
+    });
+    assert!(!marks(&terminal), "after hiroen");
+}
+
+/// An input method shows there what it is still composing.
+#[test]
+fn the_hidden_cursor_stands_where_the_text_of_a_search_ends() {
+    let mut terminal = Terminal::start(false);
+    terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
+    // The last text is longer than the line, whose last column within the margin is 97.
+    let long = "x".repeat(200);
+    for (typed, text, column) in [
+        ("/", "  /▏", 3),
+        ("rex ", "  /rex ▏", 7),
+        ("広縁", "  /rex 広縁▏", 11),
+        ("\x7f", "  /rex 広▏", 9),
+        (&long, "  /…x", 97),
+    ] {
+        terminal.send(typed.as_bytes());
+        // The place comes last in a frame, so a read can end between the text and it.
+        terminal.wait_until(&format!("the cursor behind {text}"), |t| {
+            let screen = t.screen();
+            let screen = screen.screen();
+            screen.contents().contains(text) && screen.cursor_position() == (2, column)
+        });
+        assert!(terminal.screen().screen().hide_cursor());
+    }
+    terminal.send(b"\x03");
+    terminal.end().unwrap();
+}
+
 #[test]
 fn right_opens_a_diff_and_left_returns() {
     let mut terminal = Terminal::start(false);

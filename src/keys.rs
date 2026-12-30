@@ -56,6 +56,7 @@ const STANDARD: [(&str, &[Standard]); 3] = [
         &[
             ("copy", Action::Copy, &[KeyCode::Char('y')]),
             ("refresh", Action::Refresh, &[KeyCode::Char('r')]),
+            ("search", Action::Search, &[KeyCode::Char('/')]),
             ("help", Action::Help, &[KeyCode::Char('?')]),
         ],
     ),
@@ -321,18 +322,13 @@ impl Keys {
 
     /// What the footer explains, each with the first key of its action. What has no key is left out.
     pub fn hints(&self) -> Hints {
-        let label = |action| self.first(action).map(Key::label);
-        let line = |hints: Vec<(Option<String>, &str)>| {
-            let hints = hints
-                .into_iter()
-                .filter_map(|(key, what)| Some(format!("{} {what}", key?)));
-            hints.collect::<Vec<_>>().join("   ")
-        };
-        let page = |back: Option<String>, close: String| {
+        let label = |action| self.first(action, is_any).map(Key::label);
+        let page = |back: Option<String>, search: Option<String>, close: String| {
             line(vec![
-                (self.select_label(), "select"),
+                (self.select_label(is_any), "select"),
                 (label(Action::Open), "open"),
                 (back, "back"),
+                (search, "search"),
                 (label(Action::Help), "keys"),
                 (label(Action::Copy), "copy"),
                 (Some(close), "close"),
@@ -343,11 +339,27 @@ impl Keys {
         let leave = label(Action::Leave).unwrap_or_else(|| quit.clone());
         // The key that opened the list closes it too, so there is always one to name.
         let from_list = back.clone().or_else(|| label(Action::Help));
+        let search = label(Action::Search);
         Hints {
-            first_page: page(None, leave),
+            first_page: page(None, search.clone(), leave),
             list: line(vec![(from_list, "back"), (Some(quit.clone()), "close")]),
-            nested: page(back, quit),
+            nested: page(back.clone(), search, quit.clone()),
+            diff: page(back, None, quit),
+            typing: self.typing_hints(),
         }
+    }
+
+    /// While a search takes the text. A letter is part of it then, and no key for an action.
+    fn typing_hints(&self) -> String {
+        let is_free = |key: &Key| Edit::by(*key).is_none();
+        let label = |action| self.first(action, is_free).map(Key::label);
+        line(vec![
+            (Some("type".to_owned()), "to narrow"),
+            (self.select_label(is_free), "select"),
+            (label(Action::Open), "open"),
+            (label(Action::NextGroup), "next section"),
+            (Some(KeyCode::Esc.to_string()), "clear"),
+        ])
     }
 
     /// What the list of keys shows.
@@ -375,18 +387,68 @@ impl Keys {
     }
 
     /// Both keys that move the selection. `↑↓` needs no space in between, `Ctrl-P Ctrl-N` does.
-    fn select_label(&self) -> Option<String> {
-        let keys = [Action::Up, Action::Down].map(|action| self.first(action));
+    fn select_label(&self, is_meant: impl Fn(&Key) -> bool) -> Option<String> {
+        let keys = [Action::Up, Action::Down].map(|action| self.first(action, &is_meant));
         let labels: Vec<_> = keys.into_iter().flatten().map(Key::label).collect();
         let are_short = labels.iter().all(|label| label.chars().count() == 1);
         let both = labels.join(if are_short { "" } else { " " });
         (!both.is_empty()).then_some(both)
     }
 
-    fn first(&self, action: Action) -> Option<Key> {
+    /// The first of the keys of an action that is meant.
+    fn first(&self, action: Action, is_meant: impl Fn(&Key) -> bool) -> Option<Key> {
         let mut bindings = self.0.iter();
         let binding = bindings.find(|binding| binding.action == action)?;
-        binding.keys.first().copied()
+        binding.keys.iter().find(|key| is_meant(key)).copied()
+    }
+}
+
+fn is_any(_: &Key) -> bool {
+    true
+}
+
+/// The hints that have a key, as one line.
+fn line(hints: Vec<(Option<String>, &str)>) -> String {
+    let hints = hints
+        .into_iter()
+        .filter_map(|(key, what)| Some(format!("{} {what}", key?)));
+    hints.collect::<Vec<_>>().join("   ")
+}
+
+/// What a key does to the text of a search, whatever action it has elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edit {
+    Insert(char),
+    /// Takes the last character away.
+    Erase,
+    /// Ends the search. No file can take this away.
+    Clear,
+}
+
+impl Edit {
+    pub fn of(key: &KeyEvent) -> Option<Self> {
+        Self::by(Key {
+            modifiers: key.modifiers,
+            code: key.code,
+        })
+    }
+
+    /// The same for a key of a pasted text, in which a line break and a tab are white space.
+    pub fn of_pasted(key: &KeyEvent) -> Option<Self> {
+        match key.code {
+            KeyCode::Enter | KeyCode::Tab => Some(Self::Insert(' ')),
+            _ => Self::of(key),
+        }
+    }
+
+    fn by(key: Key) -> Option<Self> {
+        let is_plain = (key.modifiers - KeyModifiers::SHIFT).is_empty();
+        match key.code {
+            KeyCode::Char(character) if is_plain => Some(Self::Insert(character)),
+            KeyCode::Backspace if is_plain => Some(Self::Erase),
+            KeyCode::Esc if is_plain => Some(Self::Clear),
+            _ => None,
+        }
     }
 }
 
@@ -396,6 +458,10 @@ pub struct Hints {
     pub first_page: String,
     /// On a page that was opened from another one.
     pub nested: String,
+    /// The same on a diff, which cannot be searched.
+    pub diff: String,
+    /// While a search takes the text.
+    pub typing: String,
     /// On the list of keys.
     pub list: String,
 }
@@ -452,6 +518,7 @@ mod tests {
             (KeyCode::Char(' '), Action::PageDown),
             (KeyCode::Char('y'), Action::Copy),
             (KeyCode::Char('r'), Action::Refresh),
+            (KeyCode::Char('/'), Action::Search),
             (KeyCode::Char('?'), Action::Help),
         ] {
             assert_eq!(press(code, KeyModifiers::NONE), Some(expected), "{code:?}");
@@ -682,20 +749,25 @@ mod tests {
     #[test]
     fn the_standard_keys_pass_the_check_of_the_file() {
         let bindings = Keys::default().0;
-        assert_eq!(bindings.len(), 15);
+        assert_eq!(bindings.len(), 16);
         for key in bindings.iter().flat_map(|binding| &binding.keys) {
             assert_eq!(key.to_string().parse(), Ok(*key), "{key}");
         }
     }
 
-    /// The footer of the first page and of one that was opened from it.
-    fn footer(changes: &[(&str, &[&str])]) -> [String; 2] {
+    /// The standard keys with these changes, as a file makes them.
+    fn with(changes: &[(&str, &[&str])]) -> Keys {
         let mut keys = Keys::default();
         for (name, texts) in changes {
             let own: Vec<Key> = texts.iter().map(|text| text.parse().unwrap()).collect();
             keys.bind(Keys::action_named(name).unwrap(), &own);
         }
-        let hints = keys.hints();
+        keys
+    }
+
+    /// The footer of the first page and of one that was opened from it.
+    fn footer(changes: &[(&str, &[&str])]) -> [String; 2] {
+        let hints = with(changes).hints();
         [hints.first_page, hints.nested]
     }
 
@@ -730,7 +802,7 @@ mod tests {
 
     #[test]
     fn the_footer_shows_the_first_key_of_each_action() {
-        let rest = "   → open   ? keys   y copy   Esc close";
+        let rest = "   → open   / search   ? keys   y copy   Esc close";
         for (up, down, select) in [
             (
                 &["ctrl+p", "up"][..],
@@ -753,32 +825,35 @@ mod tests {
         assert_eq!(
             standard,
             [
-                "↑↓ select   → open   ? keys   y copy   Esc close",
-                "↑↓ select   → open   ← back   ? keys   y copy   q close",
+                "↑↓ select   → open   / search   ? keys   y copy   Esc close",
+                "↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
             ]
         );
         assert_eq!(
             footer(&[("up", &[]), ("down", &[]), ("open", &[]), ("copy", &[])]),
-            ["? keys   Esc close", "← back   ? keys   q close"]
+            [
+                "/ search   ? keys   Esc close",
+                "← back   / search   ? keys   q close"
+            ]
         );
         // The key that also closes goes back too.
         assert_eq!(
             footer(&[("back", &[]), ("help", &[])]),
             [
-                "↑↓ select   → open   y copy   Esc close",
-                "↑↓ select   → open   Esc back   y copy   q close",
+                "↑↓ select   → open   / search   y copy   Esc close",
+                "↑↓ select   → open   Esc back   / search   y copy   q close",
             ]
         );
         assert_eq!(
             footer(&[("back_or_close", &[]), ("close", &["x"])]),
             [
-                "↑↓ select   → open   ? keys   y copy   x close",
-                "↑↓ select   → open   ← back   ? keys   y copy   x close",
+                "↑↓ select   → open   / search   ? keys   y copy   x close",
+                "↑↓ select   → open   ← back   / search   ? keys   y copy   x close",
             ]
         );
         assert_eq!(
             footer(&[("back", &[]), ("back_or_close", &[]), ("close", &[])]),
-            ["↑↓ select   → open   ? keys   y copy   Ctrl-C close"; 2]
+            ["↑↓ select   → open   / search   ? keys   y copy   Ctrl-C close"; 2]
         );
     }
 
@@ -788,8 +863,8 @@ mod tests {
             assert_eq!(
                 footer(&[("help", &[help, "?"])]),
                 [
-                    format!("↑↓ select   → open   {hint}   y copy   Esc close"),
-                    format!("↑↓ select   → open   ← back   {hint}   y copy   q close"),
+                    format!("↑↓ select   → open   / search   {hint}   y copy   Esc close"),
+                    format!("↑↓ select   → open   ← back   / search   {hint}   y copy   q close"),
                 ]
             );
         }
@@ -797,18 +872,56 @@ mod tests {
         assert_eq!(
             footer(&[("copy", &["?"])]),
             [
-                "↑↓ select   → open   ? copy   Esc close",
-                "↑↓ select   → open   ← back   ? copy   q close",
+                "↑↓ select   → open   / search   ? copy   Esc close",
+                "↑↓ select   → open   ← back   / search   ? copy   q close",
             ]
         );
         // It has taken the only key of `close`.
         assert_eq!(
             footer(&[("help", &["q"])]),
             [
-                "↑↓ select   → open   q keys   y copy   Esc close",
-                "↑↓ select   → open   ← back   q keys   y copy   Ctrl-C close",
+                "↑↓ select   → open   / search   q keys   y copy   Esc close",
+                "↑↓ select   → open   ← back   / search   q keys   y copy   Ctrl-C close",
             ]
         );
+    }
+
+    /// A diff has nothing to find, and while a person types, a letter is no key.
+    #[test]
+    fn the_footer_of_a_diff_has_no_search_and_that_of_a_search_no_letters() {
+        let hints = Keys::default().hints();
+        assert_eq!(
+            hints.diff,
+            "↑↓ select   → open   ← back   ? keys   y copy   q close"
+        );
+        assert_eq!(
+            hints.typing,
+            "type to narrow   ↑↓ select   → open   Tab next section   Esc clear"
+        );
+    }
+
+    /// Each action has its first key that is no text and that the search does not take itself.
+    #[test]
+    fn the_footer_of_a_search_names_only_keys_that_work_while_a_person_types() {
+        for (changes, expected) in [
+            (
+                &[("up", &["k", "ctrl+p"][..]), ("down", &["j", "down"])][..],
+                "type to narrow   Ctrl-P ↓ select   → open   Tab next section   Esc clear",
+            ),
+            (
+                &[("up", &["k"]), ("down", &["j"]), ("open", &["l", "alt+o"])],
+                "type to narrow   Alt-o open   Tab next section   Esc clear",
+            ),
+            (
+                &[
+                    ("open", &["backspace", "space"]),
+                    ("next_section", &["esc", "n"]),
+                ],
+                "type to narrow   ↑↓ select   Esc clear",
+            ),
+        ] {
+            assert_eq!(with(changes).hints().typing, expected);
+        }
     }
 
     #[test]
