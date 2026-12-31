@@ -62,6 +62,19 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LoadId(u64);
 
+/// Numbers the loads.
+#[derive(Default)]
+struct Loads {
+    last: u64,
+}
+
+impl Loads {
+    fn next(&mut self) -> LoadId {
+        self.last += 1;
+        LoadId(self.last)
+    }
+}
+
 /// What the outside has to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -119,7 +132,7 @@ pub struct App {
     nested: Vec<Page>,
     /// The list of keys while it is open. It lies over the pages, which load and refresh below it.
     help: Option<List>,
-    last_load: u64,
+    loads: Loads,
     refresh: Option<Refresh>,
     /// Asked for while a refresh was running, whose answers may be older than the request.
     refresh_again: bool,
@@ -154,7 +167,7 @@ impl App {
             everything: None,
             nested: vec![],
             help: None,
-            last_load: 0,
+            loads: Loads::default(),
             refresh: None,
             refresh_again: false,
             error: None,
@@ -352,11 +365,8 @@ impl App {
         if !self.nested.is_empty() {
             return vec![];
         }
-        let load = self.next_load();
-        let everything = self
-            .everything
-            .insert(Page::new(Query::Contents, vec![], now));
-        vec![everything.ask(load)]
+        let everything = Page::new(Query::Contents, vec![], now);
+        self.everything.insert(everything).ask(&mut self.loads)
     }
 
     fn clear_search(&mut self) {
@@ -512,11 +522,10 @@ impl App {
             Some(Open::Page { query, header }) => {
                 // It can be about a row of the page that is left, such as why it does not open.
                 self.toast = None;
-                let load = self.next_load();
                 let mut page = Page::new(query, header, now);
-                let effect = page.ask(load);
+                let effects = page.ask(&mut self.loads);
                 self.nested.push(page);
-                vec![effect]
+                effects
             }
         }
     }
@@ -529,25 +538,18 @@ impl App {
         vec![Effect::Copy(text)]
     }
 
-    fn next_load(&mut self) -> LoadId {
-        self.last_load += 1;
-        LoadId(self.last_load)
-    }
-
     fn start_refresh(&mut self, announce: bool) -> Vec<Effect> {
-        let mut waiting = vec![self.next_load()];
-        let mut effects = vec![self.overview.ask(waiting[0])];
-        let load = self.next_load();
+        let mut effects = self.overview.ask(&mut self.loads);
         let top = self.nested.last_mut().or(self.everything.as_mut());
-        if let Some(top) = top
-            && top.load.is_none()
-            && top.can_change()
-        {
-            waiting.push(load);
-            effects.push(top.ask(load));
+        if let Some(top) = top.filter(|top| top.can_change()) {
+            effects.extend(top.ask(&mut self.loads));
         }
+        let loads = effects.iter().filter_map(|effect| match effect {
+            Effect::Load { load, .. } => Some(*load),
+            Effect::Copy(_) | Effect::Quit => None,
+        });
         self.refresh = Some(Refresh {
-            waiting,
+            waiting: loads.collect(),
             announce,
             error: None,
         });
@@ -706,16 +708,21 @@ impl Page {
         None
     }
 
-    fn ask(&mut self, load: LoadId) -> Effect {
+    /// Asks for what the page shows, unless that is still on its way.
+    fn ask(&mut self, loads: &mut Loads) -> Vec<Effect> {
+        if self.load.is_some() {
+            return vec![];
+        }
+        let load = loads.next();
         self.load = Some(load);
-        Effect::Load {
+        vec![Effect::Load {
             load,
             query: self.query.clone(),
             shown: match &self.state {
                 State::Diff(diff) => Some(Arc::clone(&diff.patch)),
                 _ => None,
             },
-        }
+        }]
     }
 
     /// Too early to say that it is loading.
