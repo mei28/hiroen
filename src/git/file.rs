@@ -1,6 +1,6 @@
 //! The commits of one file, past its renames.
 
-use std::{collections::HashSet, path::Path, thread};
+use std::{path::Path, thread};
 
 use super::{
     GitError, ask,
@@ -75,15 +75,17 @@ fn without_other_files(log: Vec<LoggedCommit>, path: &RepoPath) -> Vec<FileCommi
     history
 }
 
-/// Every name the file has had. They have to be known before the first commit is looked at: an edit
-/// under the old name comes before the rename if it was made later, on a branch beside it.
-fn names(log: &[LoggedCommit], path: &RepoPath) -> HashSet<RepoPath> {
-    let mut names = HashSet::from([path.clone()]);
+/// Every name the file has had, the last one first. They have to be known before the first commit is
+/// looked at: an edit under the old name comes before the rename if it was made later, on a branch
+/// beside it.
+fn names(log: &[LoggedCommit], path: &RepoPath) -> Vec<RepoPath> {
+    let mut names = vec![path.clone()];
     for file in log.iter().flat_map(|logged| &logged.files) {
         if let Some(Source::RenamedFrom(old)) = &file.source
             && names.contains(&file.path)
+            && !names.contains(old)
         {
-            names.insert(old.clone());
+            names.push(old.clone());
         }
     }
     names

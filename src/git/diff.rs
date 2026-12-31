@@ -46,14 +46,19 @@ fn since_last_commit(top_level: &Path, paths: &[&RepoPath]) -> Result<Patch, Git
 
 fn patch(top_level: &Path, read: Read) -> Result<Patch, GitError> {
     let answer = command::run_at_most(top_level, read, MAX_BYTES)?;
-    Ok(if answer.cut {
+    Ok(parsed(&answer.bytes, answer.cut))
+}
+
+/// `cut` says that git had more to print.
+pub(super) fn parsed(diff: &[u8], cut: bool) -> Patch {
+    if cut {
         Patch {
             truncated: true,
-            ..patch::parse(whole_lines(&answer.bytes))
+            ..patch::parse(whole_lines(diff))
         }
     } else {
-        patch::parse(&answer.bytes)
-    })
+        patch::parse(diff)
+    }
 }
 
 /// `content` up to its last newline.
