@@ -7,6 +7,7 @@ mod contents;
 mod diff;
 mod file;
 mod file_version;
+mod function_diff;
 mod functions;
 mod history;
 mod overview;
@@ -131,7 +132,7 @@ impl Repository {
             Query::Commit(sha) => history::commit(&self.top_level, sha).map(Answer::Commit),
             Query::Branch(name) => history::branch(self, name).map(Answer::Branch),
             Query::Worktree(path) => worktrees::detail(self, path).map(Answer::Worktree),
-            Query::Diff(target) => diff::read(&self.top_level, target).map(Answer::Diff),
+            Query::Diff(target) => diff::read(self, target).map(Answer::Diff),
         }
     }
 

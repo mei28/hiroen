@@ -3,8 +3,9 @@
 use std::{path::Path, thread};
 
 use super::{
-    GitError, ask,
+    GitError, Repository, ask,
     command::{self, Read, Since},
+    function_diff::{self, Place},
     joined, parse, untracked,
 };
 use crate::{
@@ -16,8 +17,9 @@ use crate::{
 /// memory.
 pub(super) const MAX_BYTES: u64 = 8 << 20;
 
-/// Commits are the same in every work tree, so `top_level` can be that of any.
-pub(super) fn read(top_level: &Path, target: &DiffTarget) -> Result<Patch, GitError> {
+/// Commits are the same in every work tree, so they are read in that of the repository.
+pub(super) fn read(repository: &Repository, target: &DiffTarget) -> Result<Patch, GitError> {
+    let top_level = repository.top_level();
     // git finds a rename only when it sees both paths.
     let paths: Vec<&RepoPath> = target.old_path.iter().chain([&target.path]).collect();
     let paths = paths.as_slice();
@@ -25,6 +27,16 @@ pub(super) fn read(top_level: &Path, target: &DiffTarget) -> Result<Patch, GitEr
         DiffRange::Uncommitted { work_tree } => since_last_commit(work_tree, paths),
         DiffRange::Untracked { work_tree } => untracked::patch(work_tree, &target.path),
         DiffRange::Commit(commit) => patch(top_level, Read::CommitPatch { commit, paths }),
+        DiffRange::Function {
+            tip,
+            lines,
+            commit,
+            nth,
+        } => {
+            let path = &target.path;
+            let function = Place { tip, path, lines };
+            function_diff::read(repository, function, commit, *nth)
+        }
         DiffRange::Between { old, new } => patch(top_level, Read::PatchBetween { old, new, paths }),
     }
 }

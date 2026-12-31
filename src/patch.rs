@@ -1,6 +1,6 @@
 //! Unified diff text to [`Patch`], with the changed words of paired lines marked.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use similar::{Algorithm, DiffTag, capture_diff_slices};
 
@@ -62,6 +62,37 @@ fn drop_ordinary_mode(patch: &mut Patch) {
             .notes
             .retain(|note| !ORDINARY_MODES.contains(&note.as_str()));
     }
+}
+
+/// What a patch says about `lines` of its new side. A hunk that changes none of them goes.
+///
+/// A removed line goes with the new line that it stood before, as in `git log -L` since 2.54. Only
+/// what was removed right above the first line, with nothing in its place, was a neighbour.
+pub(crate) fn cut(patch: Patch, lines: &RangeInclusive<u32>) -> Patch {
+    let hunks = patch.hunks.into_iter();
+    Patch {
+        hunks: hunks.filter_map(|hunk| cut_hunk(hunk, lines)).collect(),
+        ..patch
+    }
+}
+
+fn cut_hunk(hunk: Hunk, range: &RangeInclusive<u32>) -> Option<Hunk> {
+    let is_change = |line: &PatchLine| line.kind != LineKind::Context;
+    let blocks = hunk.lines.chunk_by(|a, b| is_change(a) == is_change(b));
+    let lines: Vec<PatchLine> = blocks
+        .flat_map(|block| {
+            let is_gone = block.iter().all(|line| line.kind == LineKind::Removed);
+            let is_neighbour = is_gone && block[0].new == *range.start();
+            let own = move |line: &&PatchLine| range.contains(&line.new) && !is_neighbour;
+            block.iter().filter(own)
+        })
+        .cloned()
+        .collect();
+    lines.iter().any(is_change).then(|| Hunk {
+        new_start: lines[0].new,
+        lines,
+        ..hunk
+    })
 }
 
 /// An untracked file as a patch that adds every line. `mode` is the one git would give it, such
@@ -590,6 +621,100 @@ mod tests {
             ]
         );
         assert_eq!(patch.notes, [""; 0]);
+    }
+
+    /// Each hunk starts at line 10 of the new side. What is left of it has its lines as git writes them,
+    /// after the number of the first one.
+    fn cut_to(range: RangeInclusive<u32>, hunks: &[&[&str]]) -> Vec<(u32, String)> {
+        let mut text = String::new();
+        for lines in hunks {
+            let count = |marker| {
+                lines
+                    .iter()
+                    .filter(|line| !line.starts_with(marker))
+                    .count()
+            };
+            let (old, new) = (count('+'), count('-'));
+            text.push_str(&format!("@@ -10,{old} +10,{new} @@ fn above() {{\n"));
+            text.extend(lines.iter().map(|line| format!("{line}\n")));
+        }
+        let written = |line: &PatchLine| match line.kind {
+            Context => format!(" {}", line.text),
+            Added => format!("+{}", line.text),
+            Removed => format!("-{}", line.text),
+        };
+        cut(parse(text.as_bytes()), &range)
+            .hunks
+            .iter()
+            .map(|hunk| {
+                let lines: Vec<_> = hunk.lines.iter().map(written).collect();
+                (hunk.new_start, lines.join("|"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn keeps_only_what_a_patch_says_about_some_lines() {
+        for (range, hunk, expected) in [
+            // The lines around them go.
+            (
+                11..=13,
+                &[" a", " b", "-c", "+C", " d", " e"][..],
+                (11, " b|-c|+C| d"),
+            ),
+            // Added right above and right below.
+            (
+                12..=14,
+                &["+a", "+", " b", "-c", "+C", " d", "+", "+e"],
+                (12, " b|-c|+C| d"),
+            ),
+            // Removed right above and right below.
+            (
+                10..=12,
+                &["-a", "-", " b", "-c", "+C", " d", "-", "-e"],
+                (10, " b|-c|+C| d"),
+            ),
+            // Removed before the last line, and nothing in its place.
+            (10..=11, &[" a", "-b", " c", " d"], (10, " a|-b| c")),
+            // The first and the last line have changed themselves.
+            (
+                11..=13,
+                &[" a", "-b", "+B", " c", "-d", "+D", " e"],
+                (11, "-b|+B| c|-d|+D"),
+            ),
+            // For git the old first line became the comment.
+            (11..=12, &["-b", "+// a", "+B", " c", " d"], (11, "+B| c")),
+            (
+                10..=11,
+                &[" a", "-b", "+B", "+", "+new", " c"],
+                (10, " a|-b|+B"),
+            ),
+            // All of it is new.
+            (11..=12, &["+a", "+b", "+c", "+d"], (11, "+b|+c")),
+        ] {
+            let (first, lines) = expected;
+            assert_eq!(
+                cut_to(range, &[hunk]),
+                [(first, lines.to_owned())],
+                "{hunk:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaves_out_a_hunk_that_changes_nothing_in_the_lines() {
+        for (range, hunk) in [
+            (10..=11, &[" a", " b", "+c", " d"][..]),
+            (12..=13, &[" a", "-b", " c", " d"]),
+            (10..=11, &[" a", " b", "-c", " d"]),
+            (20..=21, &["-a", "+A"]),
+        ] {
+            assert_eq!(cut_to(range, &[hunk]), [], "{hunk:?}");
+        }
+        assert_eq!(
+            cut_to(10..=11, &[&["-a", "+A"], &[" a", " b", "+c"]]),
+            [(10, "-a|+A".to_owned())]
+        );
     }
 
     #[test]

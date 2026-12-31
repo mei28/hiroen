@@ -126,7 +126,9 @@ impl FileList {
         match range {
             DiffRange::Uncommitted { .. } => Self::Uncommitted,
             DiffRange::Untracked { .. } => Self::Untracked,
-            DiffRange::Commit(_) | DiffRange::Between { .. } => Self::Committed,
+            DiffRange::Commit(_) | DiffRange::Between { .. } | DiffRange::Function { .. } => {
+                Self::Committed
+            }
         }
     }
 }

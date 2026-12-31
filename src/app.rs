@@ -752,7 +752,9 @@ impl Page {
             Query::Commit(_) => false,
             Query::Diff(target) => match target.range {
                 DiffRange::Uncommitted { .. } | DiffRange::Untracked { .. } => true,
-                DiffRange::Commit(_) | DiffRange::Between { .. } => false,
+                DiffRange::Commit(_) | DiffRange::Between { .. } | DiffRange::Function { .. } => {
+                    false
+                }
             },
         }
     }

@@ -54,6 +54,15 @@ pub(super) enum Read<'a> {
         path: &'a RepoPath,
         lines: &'a RangeInclusive<u32>,
     },
+    /// Some of these commits, each with what it did to the lines. `skip` leaves out the newest. git has
+    /// no patch for a merge here.
+    LinesPatches {
+        tip: &'a Sha,
+        path: &'a RepoPath,
+        lines: &'a RangeInclusive<u32>,
+        skip: usize,
+        count: usize,
+    },
     CommitCount {
         tip: &'a Sha,
     },
@@ -73,6 +82,12 @@ pub(super) enum Read<'a> {
     CommitPatch {
         commit: &'a Sha,
         paths: &'a [&'a RepoPath],
+    },
+    /// As [`Read::CommitPatch`], with `around` lines of the file on both sides of each change.
+    TextPatch {
+        commit: &'a Sha,
+        paths: &'a [&'a RepoPath],
+        around: u32,
     },
     /// The commits both descend from.
     MergeBases(&'a Sha, &'a Sha),
@@ -177,6 +192,10 @@ const DIFF_OPTIONS: [&str; 8] = [
 
 const PATCH_OPTIONS: [&str; 3] = ["--patch", "--unified=3", "--inter-hunk-context=0"];
 
+/// A function is text, also in a file that the attributes call binary. git before 2.54 ignored them
+/// where it is asked for lines.
+const AS_TEXT: &str = "--text";
+
 /// `git show` compares a merge with all parents at once, and a root commit with nothing only
 /// when the configuration says so.
 const COMMIT_OPTIONS: [&str; 2] = ["--diff-merges=first-parent", "--root"];
@@ -270,6 +289,23 @@ impl Read<'_> {
                 words(["--end-of-options", tip.as_str(), "--"]),
             ]
             .concat(),
+            Read::LinesPatches {
+                tip,
+                path,
+                lines,
+                skip,
+                count,
+            } => [
+                // No line of a patch starts with NUL.
+                words(["log", "--format=%x00%H%x00%P%x00"]),
+                words(DIFF_OPTIONS),
+                words(PATCH_OPTIONS),
+                words([AS_TEXT, "--date-order"]),
+                words([&format!("--skip={skip}"), &format!("--max-count={count}")]),
+                vec![lines_of(path, lines)],
+                words(["--end-of-options", tip.as_str(), "--"]),
+            ]
+            .concat(),
             Read::CommitCount { tip } => words([
                 "rev-list",
                 "--count",
@@ -311,6 +347,20 @@ impl Read<'_> {
                 words(COMMIT_OPTIONS),
                 words(DIFF_OPTIONS),
                 words(PATCH_OPTIONS),
+                words(["--end-of-options", commit.as_str(), "--"]),
+                names(paths),
+            ]
+            .concat(),
+            Read::TextPatch {
+                commit,
+                paths,
+                around,
+            } => [
+                words(["show", "--format="]),
+                words(COMMIT_OPTIONS),
+                words(DIFF_OPTIONS),
+                words(PATCH_OPTIONS),
+                words([AS_TEXT, &format!("--unified={around}")]),
                 words(["--end-of-options", commit.as_str(), "--"]),
                 names(paths),
             ]

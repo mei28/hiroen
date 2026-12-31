@@ -312,6 +312,14 @@ pub enum DiffRange {
         old: Sha,
         new: Sha,
     },
+    /// What `commit` did to one function. The path of the target and `lines` are those of `tip`.
+    Function {
+        tip: Sha,
+        lines: RangeInclusive<u32>,
+        commit: Sha,
+        /// The place of `commit` among those that changed the function, from 0.
+        nth: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

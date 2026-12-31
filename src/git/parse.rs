@@ -402,7 +402,7 @@ fn commit(fields: &mut Fields) -> Result<Commit, Malformed> {
     Ok(Commit {
         sha: fields.sha()?,
         short: fields.text()?,
-        parents: fields.text()?.split_whitespace().map(Sha::new).collect(),
+        parents: parents(fields)?,
         author: fields.text()?,
         time: number::<Timestamp>(fields.next()?)?,
         refs: Vec::new(),
@@ -466,6 +466,37 @@ fn logged_file(fields: &mut Fields) -> Result<LoggedFile, Malformed> {
         path: fields.path()?,
         source,
     })
+}
+
+/// A commit of `git log --patch`.
+pub(super) struct PatchOf<'a> {
+    pub(super) commit: Sha,
+    pub(super) parents: Vec<Sha>,
+    /// As git printed it. Empty lines can stand around it.
+    pub(super) patch: &'a [u8],
+}
+
+/// Each commit starts with a line of its own: NUL, its name, NUL, its parents, NUL.
+pub(super) fn commits_with_patches(output: &[u8]) -> Result<Vec<PatchOf<'_>>, Malformed> {
+    let mut commits = Vec::new();
+    let mut rest = output;
+    while !rest.is_empty() {
+        let start = rest.strip_prefix(b"\0").ok_or_else(|| malformed(rest))?;
+        let next = start.windows(2).position(|bytes| bytes == b"\n\0");
+        let (commit, others) = start.split_at(next.map_or(start.len(), |newline| newline + 1));
+        let mut fields = Fields::new(commit);
+        commits.push(PatchOf {
+            commit: fields.sha()?,
+            parents: parents(&mut fields)?,
+            patch: fields.rest,
+        });
+        rest = others;
+    }
+    Ok(commits)
+}
+
+fn parents(fields: &mut Fields) -> Result<Vec<Sha>, Malformed> {
+    Ok(fields.text()?.split_whitespace().map(Sha::new).collect())
 }
 
 /// One commit and its files.

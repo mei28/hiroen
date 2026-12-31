@@ -1474,6 +1474,13 @@ fn a_function_is_that_of_the_file_with_exactly_this_name() {
         };
         let change = format!("change {:?}", name.as_os_str());
         assert_eq!(subjects(&detail.commits), [&change, "始まり"]);
+
+        let patch = function_diff(&repository, &detail, 0).unwrap();
+        assert_eq!(
+            written(&patch),
+            [" fn sweep() {", "-    1;", "+    2;", " }"],
+            "{name:?}"
+        );
     }
 }
 
@@ -1721,6 +1728,397 @@ fn an_open_function_is_found_after_the_rename_of_its_file_is_committed() {
     fixture.write("new.rs", source(&[("rake", &["1"]), sweep]));
     fixture.commit("rename");
     assert_eq!(ask(), ("new.rs".to_owned(), 5..=11, 1));
+}
+
+/// What a commit in the history of a function did to it.
+fn function_diff(
+    repository: &Repository,
+    detail: &FunctionDetail,
+    nth: usize,
+) -> Result<Patch, GitError> {
+    let query = Query::Diff(DiffTarget {
+        path: detail.path.clone(),
+        old_path: None,
+        range: DiffRange::Function {
+            tip: detail.tip.clone(),
+            lines: detail.function.lines.clone(),
+            commit: detail.commits[nth].sha.clone(),
+            nth,
+        },
+    });
+    repository.answer(&query).map(|answer| match answer {
+        Answer::Diff(patch) => patch,
+        other => panic!("{other:?}"),
+    })
+}
+
+/// Every commit in the history of a function by its subject, with the lines of its patch. The patch
+/// says nothing about the rest of the file.
+fn function_patches(repository: &Repository, path: &str, name: &str) -> Vec<(String, Vec<String>)> {
+    let detail = function(repository, path, name);
+    let whole = history(repository);
+    let patch = |(nth, commit): (usize, &Commit)| {
+        assert!(whole.contains(commit), "{commit:?} is not as elsewhere");
+        let patch = function_diff(repository, &detail, nth).unwrap();
+        assert_eq!(patch.notes, [""; 0]);
+        assert!(!patch.truncated);
+        let [hunk] = &patch.hunks[..] else {
+            panic!("{} has not one hunk: {patch:#?}", commit.subject);
+        };
+        assert_eq!(hunk.context, "", "it would name a neighbour");
+        assert_eq!(hunk.new_start, hunk.lines[0].new);
+        (commit.subject.clone(), written(&patch))
+    };
+    detail.commits.iter().enumerate().map(patch).collect()
+}
+
+/// To compare with the answer of [`function_patches`].
+fn patches(expected: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+    let own = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect();
+    let owned = |(subject, lines): &(&str, &[&str])| ((*subject).to_owned(), own(lines));
+    expected.iter().map(owned).collect()
+}
+
+/// Every commit here changes, adds or deletes a neighbour too, and one of them renames the file.
+#[test]
+fn a_commit_in_the_history_of_a_function_shows_what_it_did_to_that_function_only() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "garden.rs",
+        source(&[("rake", &["1"]), ("sweep", &["1", "2", "3"])]),
+    );
+    fixture.commit("始まり");
+    let water: (&str, &[&str]) = ("water", &["4", "5", "6"]);
+    fixture.write(
+        "garden.rs",
+        source(&[("rake", &["one"]), ("sweep", &["one", "2", "3"]), water]),
+    );
+    fixture.commit("change");
+    fixture.git(&["mv", "garden.rs", "庭.rs"]);
+    fixture.write(
+        "庭.rs",
+        source(&[("rake", &["one", "2"]), ("sweep", &["one", "two", "3"])]),
+    );
+    fixture.commit("rename");
+    fixture.write("庭.rs", source(&[("sweep", &["one", "two", "three"])]));
+    fixture.commit("alone");
+
+    assert_eq!(
+        function_patches(&fixture.open(), "庭.rs", "sweep"),
+        patches(&[
+            (
+                "alone",
+                &[
+                    " fn sweep() {",
+                    "     one;",
+                    "     two;",
+                    "-    3;",
+                    "+    three;",
+                    " }"
+                ]
+            ),
+            (
+                "rename",
+                &[
+                    " fn sweep() {",
+                    "     one;",
+                    "-    2;",
+                    "+    two;",
+                    "     3;",
+                    " }"
+                ]
+            ),
+            (
+                "change",
+                &[
+                    " fn sweep() {",
+                    "-    1;",
+                    "+    one;",
+                    "     2;",
+                    "     3;",
+                    " }"
+                ]
+            ),
+            (
+                "始まり",
+                &["+fn sweep() {", "+    1;", "+    2;", "+    3;", "+}"]
+            ),
+        ])
+    );
+}
+
+const RAKE: (&str, &[&str]) = ("rake", &["7", "8"]);
+const WATER: (&str, &[&str]) = ("water", &["4", "5", "6"]);
+
+/// git has no patch for these merges. They show what they did to their first parent, and the whole
+/// function around it as every other commit does.
+#[test]
+fn a_merge_in_the_history_of_a_function_shows_what_it_did_to_its_first_parent() {
+    let fixture = Fixture::new();
+    let commit = |functions: &[(&str, &[&str])], message: &str| {
+        fixture.write("garden.rs", source(functions));
+        fixture.commit(message);
+    };
+    commit(&[RAKE, ("sweep", &["1", "2", "3", "4", "5"])], "始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    commit(&[RAKE, ("sweep", &["side", "2", "3", "4", "5"])], "side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    commit(&[RAKE, ("sweep", &["main", "2", "3", "4", "5"])], "main");
+    let merge = fixture.git_in(&fixture.root(), &["merge", "side"]);
+    assert!(!merge.status.success());
+    let both: (&str, &[&str]) = ("sweep", &["both", "2", "3", "4", "5"]);
+    commit(&[RAKE, both], "merge");
+    let later: (&str, &[&str]) = ("sweep", &["both", "2", "3", "4", "5", "6"]);
+    commit(&[WATER, RAKE, later], "later");
+    let repository = fixture.open();
+    let merged = [
+        " fn sweep() {",
+        "-    main;",
+        "+    both;",
+        "     2;",
+        "     3;",
+        "     4;",
+        "     5;",
+        " }",
+    ];
+
+    let patches = function_patches(&repository, "garden.rs", "sweep");
+    let order: Vec<_> = patches.iter().map(|(subject, _)| subject).collect();
+    assert_eq!(order, ["later", "merge", "main", "side", "始まり"]);
+    assert_eq!(patches[1].1, merged);
+
+    // The end of the function looks like that of a new neighbour, seen from the merge.
+    let later: (&str, &[&str]) = ("sweep", &["both", "2", "3", "4", "new"]);
+    commit(&[WATER, RAKE, later, ("brush", &["1"])], "change the end");
+    commit(&[WATER, RAKE, later, ("brush", &["5"])], "elsewhere");
+    let patches = function_patches(&repository, "garden.rs", "sweep");
+    assert_eq!(patches[2].0, "merge");
+    assert_eq!(patches[2].1, merged);
+}
+
+/// Between the merge and the last commit nothing of the function has stayed, not even its name, and
+/// another one looks like it.
+#[test]
+fn a_merge_is_shown_although_the_function_was_written_anew_since() {
+    let fixture = Fixture::new();
+    let commit = |functions: &[(&str, &[&str])], message: &str| {
+        fixture.write("garden.rs", source(functions));
+        fixture.commit(message);
+    };
+    commit(&[WATER, RAKE, ("sweep", &["1", "2"])], "始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    commit(&[WATER, RAKE, ("sweep", &["side", "2"])], "side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    commit(&[WATER, RAKE, ("sweep", &["main", "2"])], "main");
+    let merge = fixture.git_in(&fixture.root(), &["merge", "side"]);
+    assert!(!merge.status.success());
+    commit(&[WATER, RAKE, ("sweep", &["both", "2"])], "merge");
+    commit(&[WATER, RAKE, ("sweep", &["both", "two"])], "write it anew");
+    commit(&[WATER, RAKE, ("sweep", &["three", "two"])], "and more");
+    commit(&[WATER, RAKE, ("brush", &["three", "two"])], "rename");
+    let copy: (&str, &[&str]) = ("sweep", &["both", "2"]);
+    commit(
+        &[WATER, RAKE, ("brush", &["three", "two"]), copy],
+        "add one like it",
+    );
+
+    let patches = function_patches(&fixture.open(), "garden.rs", "brush");
+
+    let order: Vec<_> = patches.iter().map(|(subject, _)| subject).collect();
+    assert_eq!(order[..4], ["rename", "and more", "write it anew", "merge"]);
+    assert_eq!(
+        patches[3].1,
+        [" fn sweep() {", "-    main;", "+    both;", "     2;", " }"]
+    );
+}
+
+/// Attributes can turn the patch of a file off. From 2.54 on git would do that for a function too.
+#[test]
+fn shows_a_function_of_a_file_that_counts_as_binary() {
+    const NAME: &str = "縁側/障子 の\n\"紙\".rs";
+    let fixture = Fixture::new();
+    fixture.write(".gitattributes", "*.rs -diff\n");
+    let commit = |line: &str, message: &str| {
+        fixture.write(NAME, source(&[RAKE, ("sweep", &[line]), WATER]));
+        fixture.commit(message)
+    };
+    commit("1", "始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    commit("side", "side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    commit("main", "main");
+    let merge = fixture.git_in(&fixture.root(), &["merge", "side"]);
+    assert!(!merge.status.success());
+    let merge = commit("both", "merge");
+    let repository = fixture.open();
+    let file = change(ChangeKind::Modified, NAME, lines(1, 1));
+    let of_the_file = diff(&repository, &file, DiffRange::Commit(merge));
+    assert_eq!(of_the_file.notes, ["Binary file"]);
+
+    let first = |line| [" fn sweep() {", "-    1;", line, " }"];
+    assert_eq!(
+        function_patches(&repository, NAME, "sweep"),
+        patches(&[
+            (
+                "merge",
+                &[" fn sweep() {", "-    main;", "+    both;", " }"]
+            ),
+            ("main", &first("+    main;")),
+            ("side", &first("+    side;")),
+            ("始まり", &["+fn sweep() {", "+    1;", "+}"]),
+        ])
+    );
+}
+
+#[test]
+fn shows_a_function_with_any_line_ending_and_without_the_last_one() {
+    let fixture = Fixture::new();
+    let content = |line: &str, end: &str| {
+        format!("fn rake() {{\r\n    7;\r\n}}\r\n\r\nfn sweep() {{\r\n    {line};\r\n}}{end}")
+    };
+    for (line, end, message) in [
+        ("1", "", "始まり"),
+        ("2", "", "change"),
+        ("2", "\r\n", "end the last line"),
+    ] {
+        fixture.write("garden.rs", content(line, end));
+        fixture.commit(message);
+    }
+
+    assert_eq!(
+        function_patches(&fixture.open(), "garden.rs", "sweep"),
+        patches(&[
+            (
+                "end the last line",
+                &[" fn sweep() {", "     2;", "-}", "+}"]
+            ),
+            ("change", &[" fn sweep() {", "-    1;", "+    2;", " }"]),
+            ("始まり", &["+fn sweep() {", "+    1;", "+}"]),
+        ])
+    );
+}
+
+#[test]
+fn does_not_show_another_commit_than_the_one_that_was_asked_for() {
+    let fixture = Fixture::new();
+    for line in ["1", "2"] {
+        fixture.write("garden.rs", source(&[("sweep", &[line])]));
+        fixture.commit(line);
+    }
+    let repository = fixture.open();
+    let mut detail = function(&repository, "garden.rs", "sweep");
+    assert_eq!(subjects(&detail.commits), ["2", "1"]);
+    detail.commits.swap(0, 1);
+    let last = detail.commits[1].clone();
+    detail.commits.push(last);
+
+    for nth in 0..3 {
+        let answer = function_diff(&repository, &detail, nth);
+        let Err(GitError::Unexpected { command, detail }) = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(command, "log");
+        assert!(detail.contains(&format!("number {nth}")), "{detail}");
+    }
+}
+
+/// The function was once longer than any patch that hiroen reads.
+#[test]
+fn reads_only_the_beginning_of_an_enormous_patch_of_a_function() {
+    const LIMIT: usize = 8 << 20;
+    let fixture = Fixture::new();
+    let long = "    0123456789;\n".repeat(LIMIT / 16 + 1000);
+    fixture.write("garden.rs", format!("fn sweep() {{\n{long}}}\n"));
+    fixture.commit("始まり");
+    fixture.write("garden.rs", source(&[("sweep", &["1"])]));
+    fixture.commit("change");
+    let repository = fixture.open();
+    let detail = function(&repository, "garden.rs", "sweep");
+
+    for (nth, kind) in [(0, LineKind::Removed), (1, LineKind::Added)] {
+        let patch = function_diff(&repository, &detail, nth).unwrap();
+
+        assert!(patch.truncated);
+        let shown = &patch.hunks[0].lines;
+        let count = shown.iter().filter(|line| line.kind == kind).count();
+        assert!(count > LIMIT / 17 - 100 && count <= LIMIT / 16, "{count}");
+    }
+}
+
+/// The side renames the file and deletes a neighbour, so its first parent knows the file by its old
+/// name. Later the file gets a third name, and then so much new text that it does not look like the
+/// one of the merge any more.
+#[test]
+fn a_merge_shows_only_the_function_although_its_file_was_renamed() {
+    let fixture = Fixture::new();
+    let sweep = |first, last| source(&[("sweep", &[first, "2", "3", "4", "5", "6", last])]);
+    let with_neighbours = |neighbour: &str, sweep: String| {
+        let below = source(&[WATER, ("prune", &["1"]), ("plant", &["2"])]);
+        format!("{neighbour}{sweep}\n{below}")
+    };
+    let rake = format!("{}\n", source(&[RAKE]));
+    fixture.write("one.rs", with_neighbours(&rake, sweep("1", "7")));
+    fixture.commit("始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    fixture.git(&["mv", "one.rs", "two.rs"]);
+    fixture.write("two.rs", with_neighbours("", sweep("1", "side")));
+    fixture.commit("side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    fixture.write("one.rs", with_neighbours(&rake, sweep("main", "7")));
+    fixture.commit("main");
+    fixture.git(&["merge", "--quiet", "side", "--message", "merge"]);
+    let repository = fixture.open();
+    let merged = [
+        " fn sweep() {",
+        "     main;",
+        "     2;",
+        "     3;",
+        "     4;",
+        "     5;",
+        "     6;",
+        "-    7;",
+        "+    side;",
+        " }",
+    ];
+    let patches = function_patches(&repository, "two.rs", "sweep");
+    assert_eq!(patches[0].0, "merge");
+    assert_eq!(patches[0].1, merged);
+
+    fixture.git(&["mv", "two.rs", "three.rs"]);
+    fixture.commit("rename");
+    let names: Vec<_> = (0..40).map(|n| format!("new_{n}")).collect();
+    let new: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), &["1"][..]))
+        .collect();
+    let grown = format!("{}\n", source(&new));
+    fixture.write("three.rs", with_neighbours(&grown, sweep("main", "side")));
+    fixture.commit("grow");
+    let patches = function_patches(&repository, "three.rs", "sweep");
+    assert_eq!(patches[0].0, "merge");
+    assert_eq!(patches[0].1, merged);
+}
+
+#[test]
+fn a_merge_that_changed_only_a_neighbour_is_not_in_the_history_of_a_function() {
+    let fixture = Fixture::new();
+    let commit = |functions: &[(&str, &[&str])], message: &str| {
+        fixture.write("garden.rs", source(functions));
+        fixture.commit(message);
+    };
+    let sweep = ("sweep", &["1"][..]);
+    commit(&[RAKE, WATER, sweep], "始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    commit(&[("rake", &["seven", "8"]), WATER, sweep], "side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    commit(&[RAKE, WATER, ("sweep", &["one"])], "main");
+    fixture.git(&["merge", "--quiet", "side", "--message", "merge"]);
+    let repository = fixture.open();
+    assert_eq!(file_subjects(&repository, "garden.rs")[0], "merge");
+
+    let detail = function(&repository, "garden.rs", "sweep");
+
+    assert_eq!(subjects(&detail.commits), ["main", "始まり"]);
 }
 
 #[test]
@@ -2441,6 +2839,18 @@ fn changes_nothing_starts_nothing_and_connects_to_nobody() {
         histories.collect::<Vec<_>>(),
         [of_one_file.clone(), of_one_file].concat()
     );
+    let patches = answers.iter().filter_map(|(query, answer)| match query {
+        Query::Diff(DiffTarget {
+            range: DiffRange::Function { .. },
+            ..
+        }) => Some(answer.as_ref().unwrap()),
+        _ => None,
+    });
+    let patches = patches.collect::<Vec<_>>();
+    assert_eq!(patches.len(), 12);
+    let is_shown =
+        |answer: &&Answer| matches!(answer, Answer::Diff(patch) if patch.hunks.len() == 1);
+    assert!(patches.iter().all(is_shown), "{patches:#?}");
     let failures: Vec<_> = answers
         .iter()
         .filter_map(|(query, answer)| Some((query, answer.as_ref().err()?.to_string())))

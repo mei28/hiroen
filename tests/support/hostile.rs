@@ -384,7 +384,22 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
                     seen: seen.clone(),
                 }));
             }
-            Ok(Answer::Function(_) | Answer::Diff(_)) | Err(_) => {}
+            Ok(Answer::Function(detail)) => {
+                let commits = detail.commits.iter().enumerate();
+                left.extend(commits.map(|(nth, commit)| {
+                    Query::Diff(DiffTarget {
+                        path: detail.path.clone(),
+                        old_path: None,
+                        range: DiffRange::Function {
+                            tip: detail.tip.clone(),
+                            lines: detail.function.lines.clone(),
+                            commit: commit.sha.clone(),
+                            nth,
+                        },
+                    })
+                }));
+            }
+            Ok(Answer::Diff(_)) | Err(_) => {}
         }
         answers.push((query, answer));
     }
