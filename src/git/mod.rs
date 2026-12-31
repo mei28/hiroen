@@ -6,6 +6,8 @@ pub mod command;
 mod contents;
 mod diff;
 mod file;
+mod file_version;
+mod functions;
 mod history;
 mod overview;
 mod parse;
@@ -23,6 +25,7 @@ use std::{
 };
 
 use command::Read;
+use functions::KnownFunctions;
 use parse::Malformed;
 use past::Past;
 use worktrees::DetachedPositions;
@@ -66,6 +69,7 @@ pub struct Repository {
     recent_commits: usize,
     past: Mutex<Option<Arc<Past>>>,
     detached: DetachedPositions,
+    functions: KnownFunctions,
 }
 
 impl Repository {
@@ -88,6 +92,7 @@ impl Repository {
             recent_commits: RECENT_COMMITS,
             past: Mutex::default(),
             detached: DetachedPositions::default(),
+            functions: KnownFunctions::default(),
         })
     }
 
@@ -111,6 +116,9 @@ impl Repository {
             Query::History => history::of_head(&self.top_level).map(Answer::History),
             Query::File { path, committed_as } => {
                 file::history(&self.top_level, path, committed_as).map(Answer::File)
+            }
+            Query::Functions { path, committed_as } => {
+                functions::of_file(self, path, committed_as).map(Answer::Functions)
             }
             Query::Commit(sha) => history::commit(&self.top_level, sha).map(Answer::Commit),
             Query::Branch(name) => history::branch(self, name).map(Answer::Branch),

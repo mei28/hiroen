@@ -327,6 +327,8 @@ pub struct World {
     pub older: Vec<Commit>,
     /// The commits of every file.
     pub file_history: Vec<FileCommit>,
+    /// The functions of every file.
+    pub functions: Result<Vec<SeenFunction>, GitError>,
     /// The changes of every worktree but the current one.
     pub elsewhere: Vec<ChangedFile>,
     /// Of every worktree.
@@ -348,6 +350,7 @@ impl World {
             tracked: tracked(),
             older: older(),
             file_history: file_history(),
+            functions: Ok(vec![]),
             elsewhere: vec![file("src/tea.rs", ChangeKind::Modified, 1, 0)],
             lineage: lineage(),
             patch: patch(),
@@ -377,6 +380,7 @@ impl World {
                     .collect(),
             ),
             Query::File { .. } => Answer::File(self.file_history.clone()),
+            Query::Functions { .. } => Answer::Functions(self.functions.clone()?),
             Query::Commit(sha) => {
                 let mut commits = self.overview.recent.iter().chain(&self.older);
                 let found = commits.find(|commit| commit.sha == *sha).cloned();

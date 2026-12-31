@@ -81,6 +81,13 @@ pub(super) enum Read<'a> {
         since: Since<'a>,
         paths: &'a [&'a RepoPath],
     },
+    /// The entries of a commit that have one of these names. Without a name it would list them all.
+    TreeEntries {
+        commit: &'a Sha,
+        paths: &'a [&'a RepoPath],
+    },
+    /// The content of a file, by its object name.
+    FileContent(&'a Sha),
     /// The name of the tree without a file. It depends on the hash the repository uses.
     EmptyTree,
     /// What git would call the content of these files.
@@ -301,6 +308,14 @@ impl Read<'_> {
                 diff(PATCH_OPTIONS, &[old.as_str(), new.as_str()], paths)
             }
             Read::WorkTreePatch { since, paths } => diff(PATCH_OPTIONS, &[since.revision()], paths),
+            // It takes `--` for a name after `--end-of-options`.
+            Read::TreeEntries { commit, paths } => [
+                words(["ls-tree", "-z", commit.as_str(), "--"]),
+                names(paths),
+            ]
+            .concat(),
+            // Runs no filter and no textconv unless it is told to.
+            Read::FileContent(object) => words(["cat-file", "blob", object.as_str()]),
             Read::EmptyTree => words(["hash-object", "-t", "tree", "--stdin"]),
             Read::ContentNames { paths } => [words(["hash-object", "--"]), names(paths)].concat(),
         }

@@ -20,7 +20,9 @@ use std::{
 
 use hiroen::{
     git::{GitError, Repository},
-    model::{Answer, ChangeKind, ChangedFile, DiffRange, DiffTarget, Lineage, Query, Sha},
+    model::{
+        Answer, ChangeKind, ChangedFile, DiffRange, DiffTarget, Lineage, Query, RepoPath, Sha,
+    },
 };
 
 use super::{Fixture, write_script};
@@ -41,7 +43,8 @@ impl Hostile {
         let fixture = Fixture::new();
         fixture.write(
             ".gitattributes",
-            "*.textconv diff=textconv\n*.driver diff=driver\n",
+            "*.textconv diff=textconv\n*.driver diff=driver\n\
+             textconv*.rs diff=textconv\ndriver*.rs diff=driver\n",
         );
         fixture.write("missing", "only the remote has this\n");
         fixture.commit("始まり");
@@ -55,12 +58,18 @@ impl Hostile {
         fixture.write("a.textconv", "1\n");
         fixture.write("b.driver", "1\n");
         fixture.write("深い/file", "1\n2\n3\n\n5\n6\n7\n8\n9\n10\n11\n12\n13\n");
+        write_sources(&fixture, "", "1", "7");
         fixture.commit("two");
         fixture.git(&["switch", "--quiet", "--create", "side"]);
         fixture.write("side.textconv", "1\n");
         fixture.write("side.driver", "1\n");
+        for name in SOURCES {
+            fixture.git(&["mv", &source(name, ""), &source(name, "-renamed")]);
+        }
+        write_sources(&fixture, "-renamed", "1", "seven");
         fixture.commit("side");
         fixture.git(&["switch", "--quiet", "main"]);
+        write_sources(&fixture, "", "one", "7");
         fixture.commit("signed");
         sign_head(&fixture);
         fixture.git(&["merge", "--quiet", "side", "--message", "merge"]);
@@ -85,6 +94,7 @@ impl Hostile {
             "add",
             "../module",
         ]);
+        write_sources(&fixture, "-renamed", "one!", "seven");
         fixture.commit("submodule");
         fixture.git(&["worktree", "add", "--quiet", "../tree", "ahead"]);
 
@@ -241,6 +251,24 @@ impl Hostile {
     }
 }
 
+/// One is read with a textconv driver and the other with a diff driver.
+const SOURCES: [&str; 2] = ["textconv", "driver"];
+
+fn source(name: &str, suffix: &str) -> String {
+    format!("{name}{suffix}.rs")
+}
+
+/// The function `sweep` goes from line 5 to 13.
+fn write_sources(fixture: &Fixture, suffix: &str, first: &str, last: &str) {
+    for name in SOURCES {
+        let content = format!(
+            "fn rake() {{\n    1;\n}}\n\n\
+             fn sweep() {{\n    {first};\n    2;\n    3;\n    4;\n    5;\n    6;\n    {last};\n}}\n"
+        );
+        fixture.write(source(name, suffix), content);
+    }
+}
+
 /// A server that remembers every connection and closes it at once.
 fn listen() -> (SocketAddr, Arc<AtomicBool>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -309,9 +337,8 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
         match &answer {
             Ok(Answer::Overview(overview)) => {
                 left.extend(uncommitted(&overview.changes, &overview.work_tree));
-                left.extend(overview.changes.iter().map(|file| Query::File {
-                    path: file.path.clone(),
-                    committed_as: file.old_path.as_ref().unwrap_or(&file.path).clone(),
+                left.extend(overview.changes.iter().flat_map(|file| {
+                    about_file(&file.path, file.old_path.as_ref().unwrap_or(&file.path))
                 }));
                 let branches = overview.branches.iter();
                 left.extend(branches.map(|branch| Query::Branch(branch.name.clone())));
@@ -335,10 +362,8 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
                 left.extend(since_base(&detail.lineage));
             }
             Ok(Answer::Contents(contents)) => {
-                left.extend(contents.tracked.iter().map(|path| Query::File {
-                    path: path.clone(),
-                    committed_as: path.clone(),
-                }));
+                let tracked = contents.tracked.iter();
+                left.extend(tracked.flat_map(|path| about_file(path, path)));
             }
             Ok(Answer::File(commits)) => {
                 left.extend(commits.iter().map(|found| {
@@ -349,11 +374,23 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
                     })
                 }));
             }
-            Ok(Answer::Diff(_)) | Err(_) => {}
+            Ok(Answer::Functions(_) | Answer::Diff(_)) | Err(_) => {}
         }
         answers.push((query, answer));
     }
     answers
+}
+
+/// What the page of a file asks.
+fn about_file(path: &RepoPath, committed_as: &RepoPath) -> [Query; 2] {
+    let (path, committed_as) = (path.clone(), committed_as.clone());
+    [
+        Query::File {
+            path: path.clone(),
+            committed_as: committed_as.clone(),
+        },
+        Query::Functions { path, committed_as },
+    ]
 }
 
 fn uncommitted(files: &[ChangedFile], work_tree: &Path) -> Vec<Query> {

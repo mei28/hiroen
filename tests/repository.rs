@@ -5,6 +5,7 @@ mod support;
 use std::{
     ffi::OsString,
     fs,
+    ops::RangeInclusive,
     os::unix::{ffi::OsStringExt, fs::symlink},
     path::{Path, PathBuf},
 };
@@ -14,8 +15,8 @@ use hiroen::{
     model::{
         Answer, Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail,
         Contents, DiffRange, DiffTarget, Divergence, FileCommit, Head, LineKind, Lineage, Overview,
-        Patch, Query, RECENT_COMMITS, RefLabel, RepoPath, Sha, SinceBase, Standing, Worktree,
-        WorktreeDetail, WorktreeState,
+        Patch, Query, RECENT_COMMITS, RefLabel, RepoPath, SeenFunction, Sha, SinceBase, Standing,
+        Worktree, WorktreeDetail, WorktreeState,
     },
 };
 use support::{
@@ -1270,6 +1271,188 @@ fn a_file_with_the_name_of_a_former_folder_has_only_its_own_commits() {
     );
 }
 
+/// The functions of a file, asked by the name it has on disk and in the last commit.
+fn functions(repository: &Repository, path: &str) -> Vec<SeenFunction> {
+    functions_of(repository, path, path)
+}
+
+fn functions_of(repository: &Repository, path: &str, committed_as: &str) -> Vec<SeenFunction> {
+    let query = Query::Functions {
+        path: RepoPath::new(path),
+        committed_as: RepoPath::new(committed_as),
+    };
+    match repository.answer(&query).unwrap() {
+        Answer::Functions(functions) => functions,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Each function by its name, with its lines.
+fn outline(functions: &[SeenFunction]) -> Vec<(&str, RangeInclusive<u32>)> {
+    functions
+        .iter()
+        .map(|seen| (seen.function.name.as_str(), seen.function.lines.clone()))
+        .collect()
+}
+
+#[test]
+fn lists_the_functions_of_the_last_commit_and_not_of_the_disk() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "src/庭.rs",
+        "fn sweep() {\n    1;\n}\n\nfn rake() {\n    1;\n}\n",
+    );
+    fixture.commit("始まり");
+    fixture.write("src/庭.rs", "\n\nfn only_on_disk() {\n}\n");
+    fixture.git(&["add", "src/庭.rs"]);
+
+    let functions = functions(&fixture.open(), "src/庭.rs");
+
+    assert_eq!(outline(&functions), [("sweep", 1..=3), ("rake", 5..=7)]);
+    let version = fixture.sha("HEAD:src/庭.rs");
+    assert!(functions.iter().all(|seen| seen.version == version));
+}
+
+/// Whatever is not an ordinary file is left out by what it is, and not because no function is in it.
+#[test]
+fn finds_no_function_where_the_last_commit_has_no_file_or_no_function() {
+    const FUNCTION: &str = "fn sweep() {}\n";
+    let fixture = Fixture::new();
+    fixture.write("untracked.rs", FUNCTION);
+    let repository = fixture.open();
+    assert_eq!(functions(&repository, "untracked.rs"), []);
+
+    fixture.write("tracked.rs", FUNCTION);
+    fixture.write("folder.rs/inside.rs", FUNCTION);
+    fixture.write("empty.rs", "");
+    fixture.write("without.rs", "// 庭\n");
+    symlink(FUNCTION, fixture.root().join("link.rs")).unwrap();
+    fixture.git(&["add", "--all"]);
+    fixture.git(&["rm", "--quiet", "--cached", "untracked.rs"]);
+    let module = format!("160000,{},module.rs", "1".repeat(40));
+    fixture.git(&["update-index", "--add", "--cacheinfo", &module]);
+    fixture.git(&["commit", "--quiet", "--message", "始まり"]);
+
+    for name in [
+        "untracked.rs",
+        "folder.rs",
+        "folder.rs/",
+        "empty.rs",
+        "without.rs",
+        "link.rs",
+        "module.rs",
+    ] {
+        assert_eq!(functions(&repository, name), [], "{name}");
+    }
+    assert_eq!(
+        outline(&functions(&repository, "tracked.rs")),
+        [("sweep", 1..=1)]
+    );
+}
+
+#[test]
+fn says_that_git_could_not_read_the_file_with_the_functions() {
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", "fn sweep() {}\n");
+    fixture.commit("始まり");
+    let (place, aside) = hide_object(&fixture, &fixture.sha("HEAD:garden.rs"));
+    let repository = fixture.open();
+    let query = Query::Functions {
+        path: RepoPath::new("garden.rs"),
+        committed_as: RepoPath::new("garden.rs"),
+    };
+
+    let answer = repository.answer(&query);
+
+    let Err(GitError::Failed { command, .. }) = answer else {
+        panic!("a file that is not there was read: {answer:#?}");
+    };
+    assert_eq!(command, "cat-file");
+    fs::rename(&aside, &place).unwrap();
+    assert_eq!(
+        functions(&repository, "garden.rs").len(),
+        1,
+        "the failure is not kept"
+    );
+}
+
+/// A version that was read before is not read again, so its content can be gone.
+#[test]
+fn finds_the_functions_again_only_after_the_file_has_changed() {
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", "fn sweep() {}\n");
+    fixture.commit("始まり");
+    let repository = fixture.open();
+    let before = functions(&repository, "garden.rs");
+
+    fixture.commit("nothing");
+    hide_object(&fixture, &before[0].version);
+    assert_eq!(functions(&repository, "garden.rs"), before);
+
+    fixture.write("garden.rs", "\nfn sweep() {}\n");
+    fixture.commit("change");
+    assert_eq!(
+        outline(&functions(&repository, "garden.rs")),
+        [("sweep", 2..=2)]
+    );
+}
+
+/// The page keeps the names it was opened with and asks again on every refresh.
+#[test]
+fn finds_the_functions_of_a_file_before_and_after_its_rename_is_committed() {
+    let fixture = Fixture::new();
+    fixture.write("old.rs", "fn sweep() {}\n");
+    fixture.commit("始まり");
+    fixture.git(&["mv", "old.rs", "new.rs"]);
+    let repository = fixture.open();
+    let functions = || functions_of(&repository, "new.rs", "old.rs");
+    assert_eq!(outline(&functions()), [("sweep", 1..=1)]);
+
+    fixture.commit("rename");
+    assert_eq!(outline(&functions()), [("sweep", 1..=1)]);
+
+    fixture.write("old.rs", "fn another_file() {}\n");
+    fixture.commit("the old name is free");
+    assert_eq!(outline(&functions()), [("sweep", 1..=1)]);
+}
+
+/// Each name would also stand for the file `ab.rs`, for an option or for the end of a range, if git
+/// took it for more than a name.
+const SPECIAL_NAMES: [&str; 8] = [
+    "[ab]*.rs",
+    "*.rs",
+    "-L1,1:ab.rs",
+    "--all.rs",
+    ":(top)ab.rs",
+    ":ab.rs",
+    "縁側/障子 の\n\"紙\".rs",
+    "ab.rs:1,2.rs",
+];
+
+#[test]
+fn the_functions_are_those_of_the_file_with_exactly_this_name() {
+    let fixture = Fixture::new();
+    fixture.write("ab.rs", "fn decoy() {}\n");
+    for name in SPECIAL_NAMES {
+        fixture.write(name, "\nfn sweep() {\n    1;\n}\n");
+    }
+    fixture.commit("始まり");
+    let not_utf8 = track_a_name_that_is_not_utf8(&fixture, b"caf\xe9.rs", "HEAD:*.rs");
+    fixture.git(&["commit", "--quiet", "--message", "two"]);
+    let repository = fixture.open();
+
+    for name in SPECIAL_NAMES.map(RepoPath::new).iter().chain([&not_utf8]) {
+        let query = Query::Functions {
+            path: name.clone(),
+            committed_as: name.clone(),
+        };
+        let Ok(Answer::Functions(functions)) = repository.answer(&query) else {
+            panic!("no functions of {name:?}");
+        };
+        assert_eq!(outline(&functions), [("sweep", 2..=4)], "{name:?}");
+    }
+}
+
 #[test]
 fn compares_a_root_commit_with_nothing_and_a_merge_with_its_first_parent() {
     let fixture = Fixture::new();
@@ -1973,6 +2156,15 @@ fn changes_nothing_starts_nothing_and_connects_to_nobody() {
         assert_eq!(answer, expected);
     }
     assert_eq!(answers.len(), expected.len());
+    let functions = answers.iter().filter_map(|(_, answer)| match answer {
+        Ok(Answer::Functions(functions)) if !functions.is_empty() => Some(outline(functions)),
+        _ => None,
+    });
+    let of_one_file = vec![("rake", 1..=3), ("sweep", 5..=13)];
+    assert_eq!(
+        functions.collect::<Vec<_>>(),
+        [of_one_file.clone(), of_one_file]
+    );
     let failures: Vec<_> = answers
         .iter()
         .filter_map(|(query, answer)| Some((query, answer.as_ref().err()?.to_string())))

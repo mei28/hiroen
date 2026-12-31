@@ -745,6 +745,7 @@ impl Page {
             | Query::Contents
             | Query::History
             | Query::File { .. }
+            | Query::Functions { .. }
             | Query::Branch(_)
             | Query::Worktree(_) => true,
             Query::Commit(_) => false,

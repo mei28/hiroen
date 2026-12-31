@@ -370,6 +370,24 @@ pub(super) fn paths(output: &[u8]) -> Result<Vec<RepoPath>, Malformed> {
     Ok(paths)
 }
 
+/// The files of `git ls-tree -z`, each with the object name of its content. A folder, a symbolic link
+/// and a submodule are none.
+pub(super) fn tree_files(output: &[u8]) -> Result<Vec<(RepoPath, Sha)>, Malformed> {
+    let mut fields = Fields::new(output);
+    let mut files = Vec::new();
+    while !fields.is_empty() {
+        let entry = fields.next()?;
+        // `<mode> <type> <object> TAB <path>`
+        let tab = entry.iter().position(|&byte| byte == b'\t');
+        let (entry, name) = entry.split_at(tab.ok_or_else(|| malformed(entry))?);
+        let [mode, _, object] = columns(entry)?;
+        if mode.starts_with(b"100") {
+            files.push((path(&name[1..]), Sha::new(text(object))));
+        }
+    }
+    Ok(files)
+}
+
 /// Commits without their refs, which git log does not know as exactly as for-each-ref does.
 pub(super) fn commits(output: &[u8]) -> Result<Vec<Commit>, Malformed> {
     let mut fields = Fields::new(output);

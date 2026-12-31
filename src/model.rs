@@ -131,6 +131,15 @@ pub struct Function {
     pub lines: RangeInclusive<u32>,
 }
 
+/// A function by the version of the file it was seen in. Other versions can have it on other lines,
+/// or have another function of the same name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SeenFunction {
+    /// What git calls the content of the file.
+    pub version: Sha,
+    pub function: Function,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Divergence {
     pub ahead: u32,
@@ -314,6 +323,11 @@ pub enum Query {
         /// Its name in the last commit. Another one than `path` while a rename is not committed.
         committed_as: RepoPath,
     },
+    /// The functions of one file in the last commit.
+    Functions {
+        path: RepoPath,
+        committed_as: RepoPath,
+    },
     Commit(Sha),
     /// A local branch, by name.
     Branch(String),
@@ -328,6 +342,8 @@ pub enum Answer {
     Contents(Contents),
     History(Vec<Commit>),
     File(Vec<FileCommit>),
+    /// In the order of the file. Empty if hiroen finds none, or if the last commit has no such file.
+    Functions(Vec<SeenFunction>),
     Commit(CommitDetail),
     Branch(BranchDetail),
     Worktree(WorktreeDetail),
