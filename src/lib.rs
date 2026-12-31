@@ -13,6 +13,7 @@ pub mod patch;
 pub mod rows;
 pub mod run;
 pub mod search;
+mod syntax;
 pub mod terminal;
 pub mod text;
 pub mod theme;
