@@ -243,7 +243,11 @@ pub fn overview(overview: &Overview, home: Option<&Path>, now: Timestamp) -> Pag
     rows.push(Row::heading("COMMITS", Some(overview.commit_total)));
     rows.extend(overview.recent.iter().map(|commit| commit_row(commit, now)));
     if overview.commit_total > 0 {
-        rows.push(all_commits_row(overview));
+        rows.push(all_commits_row(
+            overview.commit_total,
+            Query::History,
+            history_header(&overview.head),
+        ));
     }
 
     rows.push(Row::blank());
@@ -382,15 +386,13 @@ fn overview_header(overview: &Overview) -> Vec<Span> {
     header
 }
 
-fn all_commits_row(overview: &Overview) -> Row {
-    let total = count(overview.commit_total, "commit");
+/// Leads from the newest commits to a page with all of them.
+fn all_commits_row(total: usize, query: Query, header: Vec<Span>) -> Row {
+    let total = count(total, "commit");
     Row {
         kind: Kind::of(Item {
             id: RowId::AllCommits,
-            open: Some(Open::Page {
-                query: Query::History,
-                header: history_header(&overview.head),
-            }),
+            open: Some(Open::Page { query, header }),
             copy: None,
             known: None,
         }),
@@ -414,24 +416,34 @@ pub fn history(commits: &[Commit], now: Timestamp) -> Vec<Row> {
         .collect()
 }
 
-/// The commits of one file. Each opens what it did to the file, under the name the file had then.
 pub fn file(commits: &[FileCommit], now: Timestamp) -> Vec<Row> {
     let mut rows = vec![Row::heading("COMMITS", Some(commits.len()))];
     if commits.is_empty() {
         rows.push(message(Role::Dim, "This file has no commit yet"));
     }
-    rows.extend(commits.iter().map(|found| {
-        let diff = Open::Page {
-            query: Query::Diff(DiffTarget {
-                path: found.path.clone(),
-                old_path: found.old_path.clone(),
-                range: DiffRange::Commit(found.commit.sha.clone()),
-            }),
-            header: header(found.path.display(), vec![]),
-        };
-        commit_row_to(&found.commit, diff, now)
-    }));
+    rows.extend(file_commits(commits, now));
     rows
+}
+
+/// The commits of one file. Each opens what it did to the file, under the name the file had then.
+fn file_commits(commits: &[FileCommit], now: Timestamp) -> Vec<Row> {
+    let row = |found: &FileCommit| {
+        let target = DiffTarget {
+            path: found.path.clone(),
+            old_path: found.old_path.clone(),
+            range: DiffRange::Commit(found.commit.sha.clone()),
+        };
+        commit_row_to(&found.commit, diff_page(target, vec![]), now)
+    };
+    commits.iter().map(row).collect()
+}
+
+/// `counts` stand in the header until the patch is there and has its own.
+fn diff_page(target: DiffTarget, counts: Vec<Span>) -> Open {
+    Open::Page {
+        header: header(target.path.display(), counts),
+        query: Query::Diff(target),
+    }
 }
 
 fn header(title: impl AsRef<str>, note: Vec<Span>) -> Vec<Span> {
@@ -783,14 +795,12 @@ fn file_row(file: &ChangedFile, range: DiffRange) -> Row {
     let open = if file.churn == Churn::NestedRepository {
         Open::Say("No diff: this is a separate repository".into())
     } else {
-        Open::Page {
-            query: Query::Diff(DiffTarget {
-                path: file.path.clone(),
-                old_path: file.old_path.clone(),
-                range,
-            }),
-            header: header(&path, churn(&file.churn)),
-        }
+        let target = DiffTarget {
+            path: file.path.clone(),
+            old_path: file.old_path.clone(),
+            range,
+        };
+        diff_page(target, churn(&file.churn))
     };
     Row {
         right: churn(&file.churn),
