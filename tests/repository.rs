@@ -794,6 +794,15 @@ fn does_not_list_a_bare_repository_as_a_worktree() {
     assert!(worktrees[0].current);
 }
 
+/// Takes an object away from git and returns where it was and where it is now.
+fn hide_object(fixture: &Fixture, object: &Sha) -> (PathBuf, PathBuf) {
+    let (directory, file) = object.as_str().split_at(2);
+    let place = Path::new(".git/objects").join(directory).join(file);
+    let (place, aside) = (fixture.root().join(place), fixture.outside().join("aside"));
+    fs::rename(&place, &aside).unwrap();
+    (place, aside)
+}
+
 #[test]
 fn reads_the_history_again_only_after_a_ref_has_moved() {
     let fixture = Fixture::new();
@@ -804,14 +813,7 @@ fn reads_the_history_again_only_after_a_ref_has_moved() {
     let before = overview(&repository);
 
     // Without its first commit, git cannot walk the history to the end.
-    let (directory, file) = first.as_str().split_at(2);
-    let object = fixture
-        .root()
-        .join(".git/objects")
-        .join(directory)
-        .join(file);
-    let aside = fixture.outside().join("aside");
-    fs::rename(&object, &aside).unwrap();
+    let (place, aside) = hide_object(&fixture, &first);
     let log = fixture.git_in(&fixture.root(), &["log"]);
     assert!(!log.status.success(), "the walk must be impossible");
 
@@ -826,7 +828,7 @@ fn reads_the_history_again_only_after_a_ref_has_moved() {
         panic!("the history was not read after a commit");
     };
 
-    fs::rename(&aside, &object).unwrap();
+    fs::rename(&aside, &place).unwrap();
     let after = overview(&repository);
     assert_eq!(after.commit_total, 4);
     assert_eq!(after.recent[0].subject, "four");
@@ -879,9 +881,10 @@ fn lists_the_whole_history_of_head() {
 }
 
 /// Adds a file whose name is not UTF-8 to the index alone, because macOS refuses it on disk.
-fn track_a_name_that_is_not_utf8(fixture: &Fixture) -> RepoPath {
-    let name = OsString::from_vec(b"caf\xe9".to_vec());
-    let blob = fixture.git(&["rev-parse", "HEAD:conflict"]);
+/// `content` names an object, such as `HEAD:file`.
+fn track_a_name_that_is_not_utf8(fixture: &Fixture, name: &[u8], content: &str) -> RepoPath {
+    let name = OsString::from_vec(name.to_vec());
+    let blob = fixture.git(&["rev-parse", content]);
     let mut entry = OsString::from(format!("100644,{},", blob.trim_end()));
     entry.push(&name);
     fixture.git(&[
@@ -907,7 +910,7 @@ fn lists_every_tracked_file_once_and_every_commit_with_its_body() {
     fixture.commit("main");
     let merge = fixture.git_in(&fixture.root(), &["merge", "other"]);
     assert!(!merge.status.success());
-    let not_utf8 = track_a_name_that_is_not_utf8(&fixture);
+    let not_utf8 = track_a_name_that_is_not_utf8(&fixture, b"caf\xe9", "HEAD:conflict");
     fixture.write("untracked", "");
     let repository = fixture.open();
 
