@@ -939,6 +939,9 @@ impl Page {
                 header: mem::take(&mut self.header),
                 rows: rows::file_commits(&commits, now),
             },
+            (Query::Function { path, .. }, Answer::Function(detail)) => {
+                rows::function(path, &detail, now)
+            }
             (Query::Commit(_), Answer::Commit(detail)) => rows::commit(&detail, now),
             (Query::Branch(_), Answer::Branch(detail)) => rows::branch(&detail, now),
             (Query::Worktree(_), Answer::Worktree(detail)) => rows::worktree(&detail, home, now),

@@ -985,7 +985,7 @@ fn a_refresh_brings_the_row_into_sight_that_is_new_below_the_selected_one() {
 #[test]
 fn a_refresh_reloads_only_pages_whose_answer_can_change() {
     // The way to each page, and how many of its answers can be others the next time.
-    let ways: [(Way, usize); 13] = [
+    let ways: [(Way, usize); 15] = [
         (("", &[Open]), 1),
         (("", &[Down, Down, Down, Down, Down, Open]), 1),
         (("", &[NextGroup, NextGroup, Up, Open]), 1),
@@ -1007,6 +1007,8 @@ fn a_refresh_reloads_only_pages_whose_answer_can_change() {
         (("float.lua", &[Open]), 2),
         (("float.lua", &[Open, NextGroup, Open]), 0),
         (("float.lua", ALL_COMMITS_OF_A_FILE), 1),
+        (("float.lua", A_FUNCTION), 1),
+        (("float.lua", A_COMMIT_OF_A_FUNCTION), 0),
     ];
     for (way, can_change) in ways {
         let mut session = open_page(way, 100, 34);
@@ -1043,7 +1045,7 @@ const EVERY_ACTION: [Action; 18] = [
 type Way = (&'static str, &'static [Action]);
 
 /// The way to one page of each kind, and to the list of keys over one.
-const EVERY_PAGE: [Way; 16] = [
+const EVERY_PAGE: [Way; 18] = [
     ("", &[]),
     ("", &[Open]),
     ("", &[NextGroup, Open]),
@@ -1063,9 +1065,13 @@ const EVERY_PAGE: [Way; 16] = [
     ("float.lua", &[Open]),
     ("float.lua", &[Open, Open]),
     ("float.lua", ALL_COMMITS_OF_A_FILE),
+    ("float.lua", A_FUNCTION),
+    ("float.lua", A_COMMIT_OF_A_FUNCTION),
 ];
 
 const ALL_COMMITS_OF_A_FILE: &[Action] = &[Open, NextGroup, NextGroup, Up, Open];
+const A_FUNCTION: &[Action] = &[Open, NextGroup, NextGroup, Down, Open];
+const A_COMMIT_OF_A_FUNCTION: &[Action] = &[Open, NextGroup, NextGroup, Down, Open, Down, Open];
 
 /// A page of a repository whose files have functions.
 fn open_page((text, actions): Way, width: u16, height: u16) -> Session {
@@ -1088,6 +1094,8 @@ fn the_ways_lead_to_the_pages_of_a_file() {
         ".config/rex/float.lua",
         ".config/rex/float.lua   +3 −1",
         "COMMITS  .config/rex/float.lua",
+        "FUNCTION  toggle   line 35   .config/rex/float.lua",
+        ".config/rex/float.lua   +3 −1",
     ];
     assert_eq!(headers.collect::<Vec<_>>(), expected);
 }
@@ -3375,6 +3383,196 @@ fn a_narrow_window_cuts_the_name_of_a_function_and_not_its_line() {
     world.functions.as_mut().unwrap()[4].function.name = "close_every_window".into();
     let mut session = open_found(world, 24, 34);
     assert_eq!(session.lines()[16], "      close…  line 144");
+}
+
+/// The page of the second function, opened from the page of its file.
+fn open_a_function(world: World, width: u16, height: u16) -> Session {
+    let mut session = open_found(world, width, height);
+    session.press_all([NextGroup, NextGroup, Down, Open]);
+    session
+}
+
+#[test]
+fn a_function_shows_the_commits_that_changed_it() {
+    let mut session = open_a_function(with_functions(12), 80, 24);
+    let mut expected = screen(
+        80,
+        "
+  dotfiles › FUNCTION  toggle   line 35   .config/rex/float.lua
+───
+  COMMITS 3
+▎   ● feat(rex): float over the window ‖ 5183bda    2h
+    ● refactor(rex): move the float toggle ‖ 7f9ccd2    3h
+    ● feat(rex): toggle one window ‖ 1d0cf2a    4w
+",
+    );
+    expected.resize(22, String::new());
+    expected.extend(screen(
+        80,
+        "
+───
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
+    ));
+    assert_screen(session.lines(), expected);
+    assert_eq!(session.style_at("FUNCTION").fg, Some(Color::Reset));
+    let dim = Some(Color::Indexed(8));
+    assert_eq!(session.style_at("line 35").fg, dim);
+    assert_eq!(session.style_at(".config").fg, dim);
+    let copied = session.press(Copy);
+    assert_eq!(copied, [Effect::Copy(sha("5183bda").as_str().into())]);
+    session.press(Back);
+    assert!(session.selected().starts_with("toggle  "));
+}
+
+/// The two of the same name differ in their lines.
+#[test]
+fn a_function_is_asked_for_as_it_was_seen() {
+    let mut world = with_functions(12);
+    world.overview.changes[3].old_path = Some(RepoPath::new("old.lua"));
+    let mut session = open_found(world, 100, 34);
+    session.press_all([NextGroup, NextGroup]);
+    for seen in functions() {
+        let name = seen.function.name.clone();
+        let line = *seen.function.lines.start();
+        let query = Query::Function {
+            path: RepoPath::new(FLOAT),
+            committed_as: RepoPath::new("old.lua"),
+            seen,
+        };
+        assert_eq!(opened_by(&mut session), query);
+        session.hold = true;
+        session.press(Open);
+        session.elapsed += Duration::from_millis(60);
+        let lines = session.lines();
+        let header = format!("  dotfiles › FUNCTION  {name}   line {line}   .config/rex/float.lua");
+        assert_eq!(lines[0], header);
+        assert_eq!(lines[2], "    Loading…");
+        session.held.clear();
+        session.press_all([Back, Down]);
+    }
+}
+
+/// The lines are those of the last commit, which has the file under its old name.
+#[test]
+fn a_commit_of_a_function_opens_what_it_did_to_the_function() {
+    let mut world = with_functions(12);
+    world.function.as_mut().unwrap().path = RepoPath::new("old.lua");
+    let mut session = open_a_function(world, 100, 30);
+    let header = "  dotfiles › FUNCTION  toggle   line 35   .config/rex/float.lua";
+    assert_eq!(session.lines()[0], header, "as on the page of the file");
+    for (nth, commit) in ["5183bda", "7f9ccd2", "1d0cf2a"].into_iter().enumerate() {
+        let target = DiffTarget {
+            path: RepoPath::new("old.lua"),
+            old_path: None,
+            range: DiffRange::Function {
+                tip: sha("c710ad5"),
+                lines: 35..=60,
+                commit: sha(commit),
+                nth,
+            },
+        };
+        assert_eq!(opened_by(&mut session), Query::Diff(target));
+        let before = session.lines();
+        session.press(Open);
+        let lines = session.lines();
+        assert_eq!(lines[0], "  dotfiles › old.lua   +3 −1");
+        assert!(lines[2].starts_with("    @@ 9"), "{lines:#?}");
+        session.press(Back);
+        assert_screen(session.lines(), before);
+        session.press(Down);
+    }
+}
+
+#[test]
+fn a_search_on_the_page_of_a_function_narrows_its_commits() {
+    let mut session = open_a_function(with_functions(12), 100, 30);
+    search(&mut session, "toggle");
+    let lines = session.lines();
+    assert_eq!(lines[2..4], ["  /toggle▏", "  COMMITS 2"]);
+    assert!(lines[4].starts_with("▎   ● refactor(rex): move the float toggle"));
+    assert!(lines[5].starts_with("    ● feat(rex): toggle one window"));
+    session.press_all([Down, Leave]);
+    assert_eq!(session.lines()[2], "  COMMITS 3");
+    assert!(session.selected().starts_with("● feat(rex): toggle one"));
+}
+
+/// A commit has renamed the function and written lines above it.
+#[test]
+fn a_refresh_follows_the_function_that_is_open() {
+    let mut session = open_a_function(with_functions(12), 100, 30);
+    session.press(Down);
+    let selected = session.selected();
+    let detail = session.world.function.as_mut().unwrap();
+    detail.tip = sha("abcdef0");
+    detail.function = function("switch", 41, 66);
+    let new = commit("abcdef0", MINUTE, "refactor(rex): call it a switch");
+    detail.commits.insert(0, new);
+    session.refresh();
+    let lines = session.lines();
+    assert_eq!(
+        lines[0],
+        "  dotfiles › FUNCTION  switch   line 41   .config/rex/float.lua"
+    );
+    assert_eq!(lines[2], "  COMMITS 4");
+    assert!(lines[3].contains("call it a switch"));
+    assert_eq!(session.selected(), selected);
+    let range = DiffRange::Function {
+        tip: sha("abcdef0"),
+        lines: 41..=66,
+        commit: sha("7f9ccd2"),
+        nth: 2,
+    };
+    let Query::Diff(target) = opened_by(&mut session) else {
+        panic!("a commit opens a diff");
+    };
+    assert_eq!(target.range, range);
+}
+
+#[test]
+fn a_function_that_is_gone_keeps_its_rows_and_the_footer_says_why_until_it_is_back() {
+    let mut session = open_a_function(with_functions(12), 100, 30);
+    session.press(Down);
+    let before = session.lines();
+    let found = session.world.function.clone();
+    session.world.function = Err(failure());
+    session.refresh();
+    let lines = session.lines();
+    assert_eq!(lines[..29], before[..29]);
+    assert!(lines[29].starts_with("  git status: fatal: bad index"));
+    session.world.function = found;
+    session.refresh();
+    assert_screen(session.lines(), before);
+}
+
+#[test]
+fn a_function_that_never_loaded_says_why_and_loads_on_the_next_refresh() {
+    let mut world = with_functions(12);
+    let found = std::mem::replace(&mut world.function, Err(failure()));
+    let mut session = open_a_function(world, 100, 30);
+    let lines = session.lines();
+    assert_eq!(lines[2], "    git status: fatal: bad index");
+    assert!(lines[29].starts_with("  ↑↓ select"));
+    session.world.function = found;
+    session.refresh();
+    assert_eq!(session.lines()[2], "  COMMITS 3");
+}
+
+/// The end of the header goes first, and that is the path.
+#[test]
+fn a_narrow_window_keeps_the_name_and_the_line_of_a_function() {
+    let mut world = with_functions(12);
+    world.functions.as_mut().unwrap()[1].function.name = "縁側を開く".into();
+    world.function.as_mut().unwrap().function.name = "縁側を開く".into();
+    world.function.as_mut().unwrap().commits[0].subject = "広縁を開け閉めする".into();
+    let mut session = open_a_function(world, 50, 30);
+    let lines = session.lines();
+    assert_eq!(lines[0], "  dotfiles › FUNCTION  縁側を開く   line 35   .…");
+    assert_eq!(
+        lines[3],
+        screen(50, "\n▎   ● 広縁を開け閉めする ‖ 5183bda    2h")[0]
+    );
+    session.resize(30, 30);
+    assert_eq!(session.lines()[3], "▎   ● 広縁を…  5183bda    2h");
 }
 
 /// It is a folder with a history of its own, which this repository does not know.

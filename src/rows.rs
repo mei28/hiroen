@@ -13,9 +13,9 @@ use crate::{
     keys::Group,
     model::{
         Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail, Contents,
-        DiffRange, DiffTarget, Divergence, FileCommit, Head, LineKind, Lineage, Overview, Patch,
-        PatchLine, Query, RefLabel, RepoPath, SeenFunction, Sha, Standing, SyntaxSpans, Timestamp,
-        Worktree, WorktreeDetail, WorktreeState,
+        DiffRange, DiffTarget, Divergence, FileCommit, Function, FunctionDetail, Head, LineKind,
+        Lineage, Overview, Patch, PatchLine, Query, RefLabel, RepoPath, SeenFunction, Sha,
+        Standing, SyntaxSpans, Timestamp, Worktree, WorktreeDetail, WorktreeState,
     },
     search::Known,
     text,
@@ -524,6 +524,14 @@ fn function_rows(file: &File, functions: &[SeenFunction]) -> Vec<Row> {
         let same_name = above.entry(name).or_insert(0);
         let nth = *same_name;
         *same_name += 1;
+        let page = Open::Page {
+            query: Query::Function {
+                path: file.path.clone(),
+                committed_as: file.committed_as.clone(),
+                seen: seen.clone(),
+            },
+            header: function_header(&seen.function, file.path),
+        };
         Row {
             right: vec![Span::new(Role::Dim, format!("line {line:>digits$}"))],
             kind: Kind::of(Item {
@@ -531,7 +539,7 @@ fn function_rows(file: &File, functions: &[SeenFunction]) -> Vec<Row> {
                     name: name.clone(),
                     nth,
                 },
-                open: None,
+                open: Some(page),
                 copy: Some(format!("{}:{line}", file.path.display())),
                 known: Some(Known::by(&[name])),
             }),
@@ -539,6 +547,39 @@ fn function_rows(file: &File, functions: &[SeenFunction]) -> Vec<Row> {
         }
     }));
     rows
+}
+
+/// The path comes last, because a narrow terminal cuts the end.
+fn function_header(function: &Function, path: &RepoPath) -> Vec<Span> {
+    let place = format!("line {}   {}", function.lines.start(), path.display());
+    header(
+        format!("FUNCTION  {}", function.name),
+        vec![Span::new(Role::Dim, place)],
+    )
+}
+
+/// The commits that changed a function. Each opens what it did to the function alone. `path` is
+/// the file as its page names it, which a rename that is not committed sets apart from the last
+/// commit.
+pub fn function(path: &RepoPath, detail: &FunctionDetail, now: Timestamp) -> Page {
+    let mut rows = vec![Row::heading("COMMITS", Some(detail.commits.len()))];
+    rows.extend(detail.commits.iter().enumerate().map(|(nth, commit)| {
+        let target = DiffTarget {
+            path: detail.path.clone(),
+            old_path: None,
+            range: DiffRange::Function {
+                tip: detail.tip.clone(),
+                lines: detail.function.lines.clone(),
+                commit: commit.sha.clone(),
+                nth,
+            },
+        };
+        commit_row_to(commit, diff_page(target, vec![]), now)
+    }));
+    Page {
+        header: function_header(&detail.function, path),
+        rows,
+    }
 }
 
 /// Also under another name, if the file was renamed since its page was opened. A file that is
