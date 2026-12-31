@@ -3129,6 +3129,23 @@ fn functions_arrive_while_a_person_types() {
     assert!(session.selected().starts_with("toggle"));
 }
 
+/// The selected commit is on the last line, and two functions have the letter as well.
+#[test]
+fn no_row_that_a_search_leaves_moves_when_the_functions_arrive() {
+    let world = with_changes(with_functions(3), vec![]);
+    let mut session = open_without_functions(world, None, 8);
+    search(&mut session, "l");
+    session.press(Last);
+    let before = session.lines();
+    assert!(before[5].starts_with("▎   ● feat(rex): float, part 1 "));
+    session.answer_held();
+    assert_eq!(session.lines()[2..6], before[2..6]);
+    session.press(Down);
+    assert!(session.selected().starts_with("toggle  "));
+    session.press(Down);
+    assert!(session.selected().starts_with("close  "));
+}
+
 /// The line of the search takes one of the four rows.
 #[test]
 fn escape_shows_the_same_rows_also_if_functions_have_arrived_below_them() {
@@ -3213,8 +3230,9 @@ fn functions_that_are_known_stay_when_a_refresh_cannot_read_them() {
     assert!(lines[33].starts_with("  git status: fatal: bad index"));
 }
 
+/// The functions were there before the commits failed, and wait for commits that work.
 #[test]
-fn a_page_whose_commits_fail_gets_its_functions_with_the_refresh_that_works() {
+fn a_page_whose_commits_failed_shows_its_functions_as_soon_as_it_has_commits() {
     let mut session = Session::open(with_functions(12), 100, 34);
     search(&mut session, "float.lua");
     session.hold = true;
@@ -3226,8 +3244,9 @@ fn a_page_whose_commits_fail_gets_its_functions_with_the_refresh_that_works() {
     assert_eq!(lines[2], "    git status: fatal: bad index");
     assert!(lines[33].starts_with("  ↑↓ select"), "it is not said twice");
     session.world.failure = None;
-    session.hold = false;
     session.refresh();
+    session.answer_only(|query| matches!(query, Query::File { .. }));
+    assert_eq!(session.held.len(), 2, "the functions and the overview");
     let mut at_once = open_found(with_functions(12), 100, 34);
     assert_screen(session.lines(), at_once.lines());
 }
@@ -3322,7 +3341,7 @@ fn a_search_on_the_page_of_a_file_looks_through_all_commits_and_functions() {
     assert_eq!(session.lines()[3], "    Nothing matches");
 }
 
-/// A new one above them has the same name, and the one that was open is not the second any more.
+/// Lines are written above them, and the second one stays selected on its new line.
 #[test]
 fn two_functions_of_the_same_name_are_two_rows() {
     let mut session = open_found(with_functions(1), 100, 34);
@@ -3375,6 +3394,52 @@ fn functions_with_japanese_names_keep_the_lines_in_one_column() {
 
     search(&mut session, "ﾌﾟﾛ");
     assert_eq!(session.lines()[3], "  FUNCTIONS 1");
+}
+
+#[test]
+fn a_file_with_a_japanese_name_has_it_on_all_of_its_pages() {
+    let path = "縁側/広縁の使い方.lua";
+    let change = file(path, ChangeKind::Modified, 5, 6);
+    let mut world = with_changes(with_functions(2), vec![change]);
+    world.tracked = vec![RepoPath::new(path)];
+    let mut session = Session::open(world, 80, 18);
+    search(&mut session, "広縁");
+    session.press(Open);
+    assert_screen(
+        session.lines(),
+        screen(
+            80,
+            "
+  dotfiles › 縁側/広縁の使い方.lua
+───
+  CHANGES 1
+▎   M  縁側/広縁の使い方.lua ‖ +5 −6
+
+  COMMITS 2
+    ● feat(rex): float, part 2 ‖ 0000002    2d
+    ● feat(rex): float, part 1 ‖ 0000001    3d
+      all 2 commits ›
+
+  FUNCTIONS 5
+      open ‖ line   8
+      toggle ‖ line  35
+      draw ‖ line  64
+      draw ‖ line 103
+      close ‖ line 144
+───
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
+        ),
+    );
+    session.press_all([NextGroup, NextGroup]);
+    let copied = session.press(Copy);
+    assert_eq!(copied, [Effect::Copy(format!("{path}:8"))]);
+    session.press(Open);
+    // The page of a function has its header from the answer.
+    let header = "  dotfiles › FUNCTION  toggle   line 35   縁側/広縁の使い方.lua";
+    assert_eq!(session.lines()[0], header);
+    session.press_all([Back, Up, Open]);
+    let header = "  dotfiles › COMMITS  縁側/広縁の使い方.lua";
+    assert_eq!(session.lines()[0], header);
 }
 
 #[test]
