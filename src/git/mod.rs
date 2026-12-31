@@ -118,7 +118,7 @@ impl Repository {
             Query::Overview => overview::read(self).map(Answer::Overview),
             Query::Contents => contents::read(&self.top_level).map(Answer::Contents),
             Query::History => history::of_head(&self.top_level).map(Answer::History),
-            Query::File { path, committed_as } => {
+            Query::File { path, committed_as } | Query::FileCommits { path, committed_as } => {
                 file::history(&self.top_level, path, committed_as).map(Answer::File)
             }
             Query::Functions { path, committed_as } => {

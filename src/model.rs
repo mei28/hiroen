@@ -342,6 +342,11 @@ pub enum Query {
         /// Its name in the last commit. Another one than `path` while a rename is not committed.
         committed_as: RepoPath,
     },
+    /// The same commits, for a page that has nothing else.
+    FileCommits {
+        path: RepoPath,
+        committed_as: RepoPath,
+    },
     /// The functions of one file in the last commit.
     Functions {
         path: RepoPath,
@@ -366,6 +371,7 @@ pub enum Answer {
     Overview(Overview),
     Contents(Contents),
     History(Vec<Commit>),
+    /// To both questions about the commits of a file.
     File(Vec<FileCommit>),
     /// In the order of the file. Empty if hiroen finds none, or if the last commit has no such file.
     Functions(Vec<SeenFunction>),

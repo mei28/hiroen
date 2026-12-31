@@ -10,14 +10,14 @@ use by_hand::*;
 use hiroen::{
     app::{
         Action::{self, *},
-        Effect, LoadId,
+        Effect, LoadId, Now,
     },
     git::GitError,
     keys::{Key, Keys},
     model::{
         Answer, ChangeKind, ChangedFile, Churn, DiffRange, DiffTarget, FileCommit, Head, LineKind,
-        Lineage, Overview, Patch, Query, RepoPath, Standing, Syntax, SyntaxSpans, Worktree,
-        WorktreeState,
+        Lineage, Overview, Patch, Query, RepoPath, SeenFunction, Standing, Syntax, SyntaxSpans,
+        Worktree, WorktreeState,
     },
     theme::Tint,
 };
@@ -984,32 +984,37 @@ fn a_refresh_brings_the_row_into_sight_that_is_new_below_the_selected_one() {
 
 #[test]
 fn a_refresh_reloads_only_pages_whose_answer_can_change() {
-    // The way to each page, and whether git may answer it differently the next time.
-    let ways: [(&[Action], bool); 10] = [
-        (&[Open], true),
-        (&[Down, Down, Down, Down, Down, Open], true),
-        (&[NextGroup, NextGroup, Up, Open], true),
-        (&[NextGroup, NextGroup, Down, Open], true),
-        (&[NextGroup, Open], false),
-        (&[NextGroup, Open, Open], false),
+    // The way to each page, and how many of its answers can be others the next time.
+    let ways: [(Way, usize); 13] = [
+        (("", &[Open]), 1),
+        (("", &[Down, Down, Down, Down, Down, Open]), 1),
+        (("", &[NextGroup, NextGroup, Up, Open]), 1),
+        (("", &[NextGroup, NextGroup, Down, Open]), 1),
+        (("", &[NextGroup, Open]), 0),
+        (("", &[NextGroup, Open, Open]), 0),
         (
-            &[
-                NextGroup, NextGroup, Down, Down, Down, Open, NextGroup, Open,
-            ],
-            false,
+            (
+                "",
+                &[
+                    NextGroup, NextGroup, Down, Down, Down, Open, NextGroup, Open,
+                ],
+            ),
+            0,
         ),
-        (&[Last, Open], true),
-        (&[Last, Open, Open], true),
-        (&[Last, Open, NextGroup, NextGroup, Open], false),
+        (("", &[Last, Open]), 1),
+        (("", &[Last, Open, Open]), 1),
+        (("", &[Last, Open, NextGroup, NextGroup, Open]), 0),
+        (("float.lua", &[Open]), 2),
+        (("float.lua", &[Open, NextGroup, Open]), 0),
+        (("float.lua", ALL_COMMITS_OF_A_FILE), 1),
     ];
     for (way, can_change) in ways {
-        let mut session = Session::open(World::new(), 100, 34);
-        session.press_all(way.iter().copied());
+        let mut session = open_page(way, 100, 34);
         session.hold = true;
         session.refresh();
         let asked = session.held.iter().map(|(_, query)| query);
         let others = asked.filter(|query| **query != Query::Overview).count();
-        assert_eq!(others, usize::from(can_change), "{way:?}");
+        assert_eq!(others, can_change, "{way:?}");
     }
 }
 
@@ -1034,22 +1039,58 @@ const EVERY_ACTION: [Action; 18] = [
     Click { y: 90 },
 ];
 
-/// The way from the overview to one page of each kind, and to the list of keys over one.
-const EVERY_PAGE: [&[Action]; 13] = [
-    &[],
-    &[Open],
-    &[NextGroup, Open],
-    &[NextGroup, Open, Open],
-    &[NextGroup, NextGroup, Up, Open],
-    &[NextGroup, NextGroup, Open],
-    &[NextGroup, NextGroup, Down, Open],
-    &[NextGroup, NextGroup, Down, Down, Down, Open],
-    &[NextGroup, NextGroup, Down, Down, Down, Open, Last, Open],
-    &[Last, Open],
-    &[Last, Open, Open],
-    &[Last, Open, Last, Open],
-    &[Open, Help],
+/// A way from the overview to a page: what is typed into a search, if anything, and then the keys.
+type Way = (&'static str, &'static [Action]);
+
+/// The way to one page of each kind, and to the list of keys over one.
+const EVERY_PAGE: [Way; 16] = [
+    ("", &[]),
+    ("", &[Open]),
+    ("", &[NextGroup, Open]),
+    ("", &[NextGroup, Open, Open]),
+    ("", &[NextGroup, NextGroup, Up, Open]),
+    ("", &[NextGroup, NextGroup, Open]),
+    ("", &[NextGroup, NextGroup, Down, Open]),
+    ("", &[NextGroup, NextGroup, Down, Down, Down, Open]),
+    (
+        "",
+        &[NextGroup, NextGroup, Down, Down, Down, Open, Last, Open],
+    ),
+    ("", &[Last, Open]),
+    ("", &[Last, Open, Open]),
+    ("", &[Last, Open, Last, Open]),
+    ("", &[Open, Help]),
+    ("float.lua", &[Open]),
+    ("float.lua", &[Open, Open]),
+    ("float.lua", ALL_COMMITS_OF_A_FILE),
 ];
+
+const ALL_COMMITS_OF_A_FILE: &[Action] = &[Open, NextGroup, NextGroup, Up, Open];
+
+/// A page of a repository whose files have functions.
+fn open_page((text, actions): Way, width: u16, height: u16) -> Session {
+    let mut session = Session::open(with_functions(12), width, height);
+    if !text.is_empty() {
+        search(&mut session, text);
+    }
+    session.press_all(actions.iter().copied());
+    session
+}
+
+/// The tests over all pages would pass on the wrong ones as well.
+#[test]
+fn the_ways_lead_to_the_pages_of_a_file() {
+    let headers = EVERY_PAGE[13..].iter().map(|way| {
+        let header = open_page(*way, 100, 30).lines().swap_remove(0);
+        header.trim_start_matches("  dotfiles › ").to_owned()
+    });
+    let expected = [
+        ".config/rex/float.lua",
+        ".config/rex/float.lua   +3 −1",
+        "COMMITS  .config/rex/float.lua",
+    ];
+    assert_eq!(headers.collect::<Vec<_>>(), expected);
+}
 
 #[test]
 fn every_action_works_on_every_page_at_every_size() {
@@ -1064,8 +1105,7 @@ fn every_action_works_on_every_page_at_every_size() {
     ] {
         for way in EVERY_PAGE {
             for first in EVERY_ACTION {
-                let mut session = Session::open(World::new(), width, height);
-                session.press_all(way.iter().copied());
+                let mut session = open_page(way, width, height);
                 session.draw();
                 session.press(first);
                 session.draw();
@@ -1094,8 +1134,7 @@ fn keys_that_only_move_or_copy_never_ask_git() {
         Back,
     ];
     for way in EVERY_PAGE {
-        let mut session = Session::open(World::new(), 100, 30);
-        session.press_all(way.iter().copied());
+        let mut session = open_page(way, 100, 30);
         session.hold = true;
         session.press_all(quiet);
         assert!(session.held.is_empty(), "{way:?} asked {:?}", session.held);
@@ -1570,11 +1609,10 @@ fn the_list_of_keys_shows_every_action() {
 
 #[test]
 fn the_list_of_keys_opens_on_every_page_and_leads_back_to_the_same_row() {
-    let to_a_page = |way: &&[Action]| way.last() != Some(&Help);
+    let to_a_page = |(_, actions): &Way| actions.last() != Some(&Help);
     for way in EVERY_PAGE.into_iter().filter(to_a_page) {
         for close in [Help, Back, Leave] {
-            let mut session = Session::open(World::new(), 100, 14);
-            session.press_all(way.iter().copied());
+            let mut session = open_page(way, 100, 14);
             session.press_all([Down; 3]);
             let selected = session.selected();
             let before = session.lines();
@@ -2404,7 +2442,7 @@ fn with_changes(mut world: World, changes: Vec<ChangedFile>) -> World {
     world
 }
 
-/// The screen of the contract, without the functions that come later.
+/// The screen of the contract for a file without functions.
 #[test]
 fn a_file_shows_its_commits() {
     let mut session = open_a_file(World::new(), 10);
@@ -2713,6 +2751,630 @@ fn a_search_on_the_page_of_a_file_finds_its_change() {
     assert_eq!(lines[5], "  COMMITS 2");
     session.press(Leave);
     assert!(session.selected().starts_with("M  .config/rex/float.lua"));
+}
+
+/// The commits of a file, the newest first and one a day.
+fn numbered(total: i64) -> Vec<FileCommit> {
+    let commits = (1..=total).rev().map(|n| FileCommit {
+        commit: commit(
+            &format!("{n:07}"),
+            (total - n + 2) * DAY,
+            &format!("feat(rex): float, part {n}"),
+        ),
+        path: RepoPath::new(FLOAT),
+        old_path: None,
+    });
+    commits.collect()
+}
+
+/// In the last commit of a file. Two of them have the same name.
+fn functions() -> Vec<SeenFunction> {
+    let functions = [
+        function("open", 8, 31),
+        function("toggle", 35, 60),
+        function("draw", 64, 99),
+        function("draw", 103, 140),
+        function("close", 144, 150),
+    ];
+    let seen = |function| SeenFunction {
+        version: sha("f10a7"),
+        function,
+    };
+    functions.map(seen).into()
+}
+
+/// The file has a change, so many commits, and functions.
+fn with_functions(commits: i64) -> World {
+    World {
+        file_history: numbered(commits),
+        functions: Ok(functions()),
+        ..World::new()
+    }
+}
+
+/// The screen of the contract.
+#[test]
+fn a_file_shows_its_change_its_newest_commits_and_its_functions() {
+    let mut session = open_found(with_functions(12), 80, 24);
+    assert_screen(
+        session.lines(),
+        screen(
+            80,
+            "
+  dotfiles › .config/rex/float.lua
+───
+  CHANGES 1
+▎   M  .config/rex/float.lua ‖ +37 −11
+
+  COMMITS 12
+    ● feat(rex): float, part 12 ‖ 0000012    2d
+    ● feat(rex): float, part 11 ‖ 0000011    3d
+    ● feat(rex): float, part 10 ‖ 0000010    4d
+    ● feat(rex): float, part 9 ‖ 0000009    5d
+    ● feat(rex): float, part 8 ‖ 0000008    6d
+    ● feat(rex): float, part 7 ‖ 0000007    7d
+    ● feat(rex): float, part 6 ‖ 0000006    8d
+    ● feat(rex): float, part 5 ‖ 0000005    9d
+      all 12 commits ›
+
+  FUNCTIONS 5
+      open ‖ line   8
+      toggle ‖ line  35
+      draw ‖ line  64
+      draw ‖ line 103
+      close ‖ line 144
+───
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
+        ),
+    );
+    let mut starts = vec![];
+    for _ in 0..3 {
+        session.press(NextGroup);
+        starts.push(session.selected().split("  ").next().unwrap().to_owned());
+    }
+    assert_eq!(starts, ["● feat(rex): float, part 12", "open", "open"]);
+}
+
+#[test]
+fn a_file_without_a_change_shows_its_commits_and_its_functions() {
+    let world = with_changes(with_functions(3), vec![]);
+    let mut session = open_found(world, 80, 16);
+    assert_screen(
+        session.lines(),
+        screen(
+            80,
+            "
+  dotfiles › .config/rex/float.lua
+───
+  COMMITS 3
+▎   ● feat(rex): float, part 3 ‖ 0000003    2d
+    ● feat(rex): float, part 2 ‖ 0000002    3d
+    ● feat(rex): float, part 1 ‖ 0000001    4d
+      all 3 commits ›
+
+  FUNCTIONS 5
+      open ‖ line   8
+      toggle ‖ line  35
+      draw ‖ line  64
+      draw ‖ line 103
+      close ‖ line 144
+───
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
+        ),
+    );
+}
+
+fn asks_for_functions(query: &Query) -> bool {
+    matches!(query, Query::Functions { .. })
+}
+
+/// The page of the file while its functions are still on their way.
+fn open_without_functions(world: World, limit: Option<usize>, height: u16) -> Session {
+    let mut session = Session::open(world, 100, height);
+    if let Some(limit) = limit {
+        session.app = session.app.with_recent_commits(limit);
+    }
+    search(&mut session, "float.lua");
+    session.hold = true;
+    session.press(Open);
+    session.answer_only(|query| !asks_for_functions(query));
+    session
+}
+
+/// As long as nobody knows whether functions come, there are never more commits than stay then.
+#[test]
+fn the_commits_are_cut_to_the_newest_ones_above_functions() {
+    for (limit, total) in [
+        (None, 7),
+        (None, 8),
+        (None, 9),
+        (Some(3), 2),
+        (Some(3), 3),
+        (Some(3), 4),
+    ] {
+        let newest = total.min(limit.unwrap_or(8));
+        let loading = (total > newest).then(|| "Loading…".to_owned());
+        let all = Some(format!("all {total} commits ›"));
+        for (functions, commits, last) in [
+            (None, newest, loading),
+            (Some(Ok(functions())), newest, all.clone()),
+            (Some(Err(failure())), newest, all),
+            (Some(Ok(vec![])), total, None),
+        ] {
+            let mut world = with_functions(total as i64);
+            let is_late = functions.is_none();
+            world.functions = functions.unwrap_or(Ok(vec![]));
+            let mut session = open_without_functions(world, limit, 34);
+            if !is_late {
+                session.answer_held();
+            }
+            let lines = session.lines();
+            assert_eq!(lines[5], format!("  COMMITS {total}"));
+            let rows = lines[6..32].iter().map(|line| line.trim());
+            let rows: Vec<_> = rows.take_while(|row| !row.is_empty()).collect();
+            let (found, rest) = rows.split_at(commits);
+            assert!(found.iter().all(|row| row.starts_with('●')), "{lines:#?}");
+            assert_eq!(rest, last.as_slice(), "{limit:?} of {total}: {lines:#?}");
+        }
+    }
+}
+
+#[test]
+fn one_commit_above_functions_is_not_written_as_many() {
+    let mut session = open_found(with_functions(1), 100, 34);
+    assert_eq!(session.lines()[7], "      all 1 commit ›");
+}
+
+#[test]
+fn a_file_without_a_commit_has_no_row_that_leads_to_all_of_them() {
+    for functions in [Ok(vec![]), Err(failure())] {
+        let mut world = with_functions(0);
+        world.functions = functions;
+        let mut session = open_found(world, 100, 34);
+        assert_eq!(
+            session.lines()[5..8],
+            ["  COMMITS 0", "    This file has no commit yet", ""]
+        );
+    }
+}
+
+#[test]
+fn the_row_below_the_commits_of_a_file_leads_to_all_of_them_and_left_back() {
+    let mut world = with_functions(12);
+    world.overview.changes[3].old_path = Some(RepoPath::new("old.lua"));
+    let mut session = open_found(world, 80, 20);
+    session.press_all([NextGroup, NextGroup, Up]);
+    assert_eq!(session.selected(), "all 12 commits ›");
+    let before = session.lines();
+    let query = Query::FileCommits {
+        path: RepoPath::new(FLOAT),
+        committed_as: RepoPath::new("old.lua"),
+    };
+    assert_eq!(opened_by(&mut session), query);
+    session.press(Open);
+    assert_screen(
+        session.lines(),
+        screen(
+            80,
+            "
+  dotfiles › COMMITS  .config/rex/float.lua
+───
+▎   ● feat(rex): float, part 12 ‖ 0000012    2d
+    ● feat(rex): float, part 11 ‖ 0000011    3d
+    ● feat(rex): float, part 10 ‖ 0000010    4d
+    ● feat(rex): float, part 9 ‖ 0000009    5d
+    ● feat(rex): float, part 8 ‖ 0000008    6d
+    ● feat(rex): float, part 7 ‖ 0000007    7d
+    ● feat(rex): float, part 6 ‖ 0000006    8d
+    ● feat(rex): float, part 5 ‖ 0000005    9d
+    ● feat(rex): float, part 4 ‖ 0000004   10d
+    ● feat(rex): float, part 3 ‖ 0000003   11d
+    ● feat(rex): float, part 2 ‖ 0000002   12d
+    ● feat(rex): float, part 1 ‖ 0000001   13d
+
+
+
+
+───
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
+        ),
+    );
+    session.press(Last);
+    let target = DiffTarget {
+        path: RepoPath::new(FLOAT),
+        old_path: None,
+        range: DiffRange::Commit(sha("0000001")),
+    };
+    assert_eq!(opened_by(&mut session), Query::Diff(target));
+    session.world.file_history = numbered(13);
+    session.refresh();
+    assert!(session.lines()[2].contains("part 13"));
+    assert!(session.selected().contains("part 1 "));
+    session.press(Back);
+    assert_eq!(session.selected(), "all 12 commits ›");
+    assert_eq!(session.lines()[2..], before[2..]);
+}
+
+/// Both start together. Without its commits a page has nothing to put the functions below.
+#[test]
+fn functions_that_come_first_wait_for_the_commits() {
+    let mut session = Session::open(with_functions(12), 100, 34);
+    search(&mut session, "float.lua");
+    let first_screen = session.lines();
+    session.hold = true;
+    session.press(Open);
+    let [path, committed_as] = [FLOAT, FLOAT].map(RepoPath::new);
+    let asked: Vec<_> = session
+        .held
+        .iter()
+        .map(|(_, query)| query.clone())
+        .collect();
+    let expected = [
+        Query::File {
+            path: path.clone(),
+            committed_as: committed_as.clone(),
+        },
+        Query::Functions { path, committed_as },
+    ];
+    assert_eq!(asked, expected);
+
+    session.answer_only(asks_for_functions);
+    assert_eq!(session.lines(), first_screen);
+    session.elapsed = Duration::from_millis(60);
+    assert_eq!(session.lines()[2..4], ["    Loading…", ""]);
+    session.answer_held();
+    let mut at_once = open_found(with_functions(12), 100, 34);
+    assert_screen(session.lines(), at_once.lines());
+}
+
+/// The selection can be on the last line of the screen, where a page keeps one more row in sight
+/// if there is one.
+#[test]
+fn no_row_moves_when_the_functions_arrive() {
+    let answers = [Ok(functions()), Ok(vec![]), Err(failure())];
+    for (total, height) in [(1, 8), (3, 8), (3, 9), (3, 11), (8, 12), (12, 10), (12, 24)] {
+        let last = usize::try_from(total).unwrap().min(8);
+        for (downs, ups) in (0..=last).flat_map(|downs| [(downs, 0), (downs, 2)]) {
+            for answer in &answers {
+                let mut world = with_functions(total);
+                world.functions = answer.clone();
+                let mut session = open_without_functions(world, None, height);
+                session.press_all(vec![Down; downs]);
+                session.press_all(vec![Up; ups]);
+                let is_there = |line: &&String| !matches!(line.trim(), "" | "Loading…");
+                let body = 2..usize::from(height) - 2;
+                let before = session.lines()[body.clone()].to_vec();
+                let end = before.iter().rposition(|line| is_there(&line)).unwrap();
+                session.answer_held();
+                let after = session.lines()[body].to_vec();
+                assert_eq!(after[..=end], before[..=end], "{downs} down, {ups} up");
+            }
+        }
+    }
+}
+
+/// The rows are written again when the functions arrive, and the commits are older by then.
+#[test]
+fn the_page_stays_where_it_is_also_if_the_ages_of_its_commits_change() {
+    let mut session = open_without_functions(with_functions(3), None, 8);
+    session.press(Last);
+    assert!(session.lines()[5].starts_with('▎'));
+    let (load, query) = session.held.remove(0);
+    let later = Now {
+        unix: NOW + DAY,
+        ..session.now()
+    };
+    let answer = session.world.answer(&query);
+    session.app.receive(load, answer, later);
+    let lines = session.lines();
+    assert!(lines[5].starts_with("▎   ● feat(rex): float, part 1 "));
+    assert!(lines[5].ends_with("   5d"), "{lines:#?}");
+}
+
+/// Below the last commit there is something now, and one key is enough to get there.
+#[test]
+fn down_leads_from_the_last_commit_to_what_arrived_below_it() {
+    for (total, functions, next) in [
+        (3, Ok(functions()), "all 3 commits ›"),
+        (12, Ok(functions()), "all 12 commits ›"),
+        (12, Err(failure()), "all 12 commits ›"),
+        (12, Ok(vec![]), "● feat(rex): float, part 4 "),
+        (3, Ok(vec![]), "● feat(rex): float, part 1 "),
+    ] {
+        let mut world = with_functions(total);
+        world.functions = functions;
+        let mut session = open_without_functions(world, None, 8);
+        session.press(Last);
+        session.answer_held();
+        session.press(Down);
+        assert!(
+            session.selected().starts_with(next),
+            "{:?}",
+            session.lines()
+        );
+    }
+}
+
+#[test]
+fn functions_arrive_while_a_person_types() {
+    let mut session = open_without_functions(with_functions(12), None, 10);
+    search(&mut session, "part 1");
+    session.press(Last);
+    let before = session.lines();
+    assert!(before[7].starts_with("▎   ● feat(rex): float, part 1 "));
+    session.answer_held();
+    assert_eq!(
+        session.lines()[2..8],
+        before[2..8],
+        "no function has the text"
+    );
+
+    let mut session = open_without_functions(with_functions(12), None, 10);
+    search(&mut session, "toggle");
+    assert_eq!(
+        session.lines()[2..5],
+        ["  /toggle▏", "    Nothing matches", ""]
+    );
+    session.answer_held();
+    let lines = session.lines();
+    assert_eq!(lines[3], "  FUNCTIONS 1");
+    assert!(session.selected().starts_with("toggle"));
+}
+
+/// The line of the search takes one of the four rows.
+#[test]
+fn escape_shows_the_same_rows_also_if_functions_have_arrived_below_them() {
+    for text in ["", "part"] {
+        let world = with_changes(with_functions(3), vec![]);
+        let mut session = open_without_functions(world, None, 8);
+        session.press(Last);
+        let before = session.lines();
+        search(&mut session, text);
+        session.press(Last);
+        session.answer_held();
+        session.press(Leave);
+        assert_eq!(session.lines()[2..6], before[2..6], "{text:?}");
+    }
+}
+
+#[test]
+fn functions_arrive_below_a_commit_that_is_open() {
+    let mut session = open_without_functions(with_functions(12), None, 24);
+    session.press_all([Down; 8]);
+    let page = session.lines();
+    session.press(Open);
+    session.answer_only(|query| !asks_for_functions(query));
+    let diff = session.lines();
+    assert!(diff[2].starts_with("    @@ 9"), "{diff:#?}");
+    session.answer_held();
+    assert_screen(session.lines(), diff);
+    session.press(Back);
+    let lines = session.lines();
+    assert_eq!(lines[2..14], page[2..14]);
+    assert_eq!(lines[14], "      all 12 commits ›");
+}
+
+#[test]
+fn functions_of_a_page_that_is_left_are_dropped() {
+    for functions in [Ok(functions()), Err(failure())] {
+        let mut world = with_functions(12);
+        world.functions = functions;
+        let mut session = open_without_functions(world, None, 34);
+        let load = session.held[0].0;
+        assert!(session.app.wants(load));
+        session.press_all([Back, Leave]);
+        assert!(!session.app.wants(load));
+        let first_screen = session.lines();
+        session.answer_held();
+        assert_screen(session.lines(), first_screen);
+    }
+}
+
+#[test]
+fn functions_that_cannot_be_read_are_explained_in_the_footer_until_a_refresh_works() {
+    let mut world = with_functions(12);
+    world.functions = Err(failure());
+    let mut session = open_found(world, 100, 34);
+    let lines = session.lines();
+    let reason = "  git status: fatal: bad index fatal: ␛[31mgiving up";
+    assert_eq!(lines[33], reason);
+    assert!(!lines.iter().any(|line| line.contains("FUNCTIONS")));
+    session.refresh();
+    assert_eq!(session.lines(), lines, "it failed again");
+    session.press(Open);
+    assert_eq!(session.lines()[33], reason, "also on another page");
+    session.press(Back);
+
+    session.world.functions = Ok(functions());
+    session.refresh();
+    let lines = session.lines();
+    assert!(lines[33].starts_with("  ↑↓ select"));
+    assert_eq!(lines[16], "  FUNCTIONS 5");
+}
+
+/// The rows of a page stay when a refresh fails, and so do these.
+#[test]
+fn functions_that_are_known_stay_when_a_refresh_cannot_read_them() {
+    let mut session = open_found(with_functions(12), 100, 34);
+    session.press(Last);
+    let before = session.lines();
+    session.world.functions = Err(failure());
+    session.refresh();
+    let lines = session.lines();
+    assert_eq!(lines[..33], before[..33]);
+    assert!(lines[33].starts_with("  git status: fatal: bad index"));
+}
+
+#[test]
+fn a_page_whose_commits_fail_gets_its_functions_with_the_refresh_that_works() {
+    let mut session = Session::open(with_functions(12), 100, 34);
+    search(&mut session, "float.lua");
+    session.hold = true;
+    session.press(Open);
+    session.answer_only(asks_for_functions);
+    session.world.failure = Some(failure());
+    session.answer_held();
+    let lines = session.lines();
+    assert_eq!(lines[2], "    git status: fatal: bad index");
+    assert!(lines[33].starts_with("  ↑↓ select"), "it is not said twice");
+    session.world.failure = None;
+    session.hold = false;
+    session.refresh();
+    let mut at_once = open_found(with_functions(12), 100, 34);
+    assert_screen(session.lines(), at_once.lines());
+}
+
+/// Those of a large file take longer than a refresh.
+#[test]
+fn a_refresh_neither_repeats_nor_awaits_functions_that_are_on_their_way() {
+    let mut session = open_without_functions(with_functions(12), None, 34);
+    let load = session.held[0].0;
+    session.refresh();
+    let asked: Vec<_> = session.held.iter().map(|(_, query)| query).collect();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(matches!(asked[1], Query::File { .. }), "{asked:?}");
+    assert_eq!(*asked[2], Query::Overview);
+    session.answer_only(|query| !asks_for_functions(query));
+    assert!(!session.app.is_refreshing());
+    assert_eq!(session.held[0].0, load);
+    session.answer_held();
+    assert_eq!(session.lines()[16], "  FUNCTIONS 5");
+
+    // Now they are there, and are asked for again and awaited.
+    session.refresh();
+    assert_eq!(session.held.len(), 3);
+    session.answer_only(|query| !asks_for_functions(query));
+    assert!(session.app.is_refreshing());
+    assert_eq!(
+        session.lines()[16],
+        "  FUNCTIONS 5",
+        "until there are newer ones"
+    );
+    session.answer_held();
+    assert!(!session.app.is_refreshing());
+}
+
+/// The refresh works, but it did not ask for the functions.
+#[test]
+fn a_refresh_does_not_take_away_why_functions_fail_that_it_did_not_ask_for() {
+    for functions_come_first in [true, false] {
+        let mut world = with_functions(12);
+        world.functions = Err(failure());
+        let mut session = open_without_functions(world, None, 34);
+        session.refresh();
+        session.answer_only(|query| asks_for_functions(query) == functions_come_first);
+        session.answer_held();
+        assert!(!session.app.is_refreshing());
+        let footer = session.lines().swap_remove(33);
+        assert!(footer.starts_with("  git status: fatal"), "{footer}");
+    }
+}
+
+#[test]
+fn a_search_on_the_page_of_a_file_looks_through_all_commits_and_functions() {
+    let mut world = with_functions(12);
+    world.file_history[10].commit.subject = "feat(rex): the first toggle".into();
+    let mut session = open_found(world, 80, 12);
+    session.press_all([Down; 2]);
+    let before = session.selected();
+    search(&mut session, "toggle");
+    assert_screen(
+        session.lines(),
+        screen(
+            80,
+            "
+  dotfiles › .config/rex/float.lua
+───
+  /toggle▏
+  COMMITS 1
+▎   ● feat(rex): the first toggle ‖ 0000002   12d
+  FUNCTIONS 1
+      toggle ‖ line  35
+
+
+
+───
+  type to narrow   ↑↓ select   → open   Tab next section   Esc clear",
+        ),
+    );
+    session.press(Leave);
+    assert_eq!(
+        session.selected(),
+        before,
+        "the page does not show that commit"
+    );
+    search(&mut session, "toggle");
+    session.press(NextGroup);
+    session.press(NextGroup);
+    session.press(Leave);
+    let selected = session.selected();
+    assert!(selected.starts_with("toggle  ") && selected.ends_with("  line  35"));
+    // The row that leads to all commits is none of them.
+    search(&mut session, "all");
+    assert_eq!(session.lines()[3], "    Nothing matches");
+}
+
+/// A new one above them has the same name, and the one that was open is not the second any more.
+#[test]
+fn two_functions_of_the_same_name_are_two_rows() {
+    let mut session = open_found(with_functions(1), 100, 34);
+    let copied = |session: &mut Session| match session.press(Copy).as_slice() {
+        [Effect::Copy(text)] => text.clone(),
+        other => panic!("copied nothing: {other:?}"),
+    };
+    let mut lines = vec![];
+    session.press_all([Last, Up, Up]);
+    for _ in 0..2 {
+        lines.push(copied(&mut session));
+        session.press(Down);
+    }
+    let expected = [".config/rex/float.lua:64", ".config/rex/float.lua:103"];
+    assert_eq!(lines, expected);
+
+    session.press(Up);
+    for function in session.world.functions.as_mut().unwrap() {
+        let (first, last) = function.function.lines.clone().into_inner();
+        function.function.lines = first + 7..=last + 7;
+    }
+    session.refresh();
+    assert_eq!(copied(&mut session), ".config/rex/float.lua:110");
+}
+
+#[test]
+fn functions_with_japanese_names_keep_the_lines_in_one_column() {
+    let mut world = with_functions(3);
+    let names = ["広縁を開く", "ﾌﾟﾛｸﾞﾗﾑ", "が\u{3099}👨‍👩‍👧", "plain"];
+    let functions = world.functions.as_mut().unwrap();
+    for (function, name) in functions.iter_mut().zip(names) {
+        function.function.name = name.into();
+    }
+    functions[4].function.name = "とても長い名前".repeat(9);
+    let mut session = open_found(world, 80, 34);
+    let lines = session.lines();
+    assert_eq!(lines[11], "  FUNCTIONS 5");
+    let buffer = session.terminal.backend().buffer();
+    for (y, number) in (12..=16).zip(["  8", " 35", " 64", "103", "144"]) {
+        let right: String = (70..80).map(|x| buffer[(x, y)].symbol()).collect();
+        assert_eq!(
+            right,
+            format!("line {number}  "),
+            "{}",
+            lines[usize::from(y)]
+        );
+    }
+    assert!(lines[12].starts_with("      広縁を開く  "), "{lines:#?}");
+    assert!(lines[16].ends_with("名前とて…   line 144"), "{}", lines[16]);
+
+    search(&mut session, "ﾌﾟﾛ");
+    assert_eq!(session.lines()[3], "  FUNCTIONS 1");
+}
+
+#[test]
+fn a_narrow_window_cuts_the_name_of_a_function_and_not_its_line() {
+    let mut world = with_functions(3);
+    world.functions.as_mut().unwrap()[4].function.name = "close_every_window".into();
+    let mut session = open_found(world, 24, 34);
+    assert_eq!(session.lines()[16], "      close…  line 144");
 }
 
 /// It is a folder with a history of its own, which this repository does not know.

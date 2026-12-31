@@ -403,7 +403,9 @@ impl World {
                     .map(|n| commit(&format!("{n:07}"), n * DAY, &format!("commit number {n}")))
                     .collect(),
             ),
-            Query::File { .. } => Answer::File(self.file_history.clone()),
+            Query::File { .. } | Query::FileCommits { .. } => {
+                Answer::File(self.file_history.clone())
+            }
             Query::Functions { .. } => Answer::Functions(self.functions.clone()?),
             Query::Function { .. } => Answer::Function(self.function.clone()?),
             Query::Commit(sha) => {

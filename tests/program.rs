@@ -224,10 +224,15 @@ fn git_in(directory: &Path, arguments: &[&str]) {
     );
 }
 
+/// Two functions. Only the second one is another with another number.
 fn source(number: u32) -> String {
     (1..=40)
         .map(|line| match line {
+            10 => "fn rest() {\n".into(),
+            11 => "    sit_down();\n".into(),
+            19 => "fn paint() {\n".into(),
             20 => format!("    let step = {number};\n"),
+            12 | 21 => "}\n".into(),
             _ => format!("// line {line}\n"),
         })
         .collect()
@@ -533,6 +538,7 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
         "merge-base",
         "show",
         "hash-object",
+        "ls-tree",
         "cat-file",
         "diff-tree",
         "symbolic-ref",
@@ -635,12 +641,17 @@ fn a_search_asks_git_once_and_its_letters_ask_nothing() {
 
     terminal.press(key::RIGHT);
     terminal.wait_for("COMMITS 60");
+    terminal.wait_for("FUNCTIONS 2");
     terminal.press(key::LEFT);
     terminal.wait_for("/lib.rs▏");
     terminal.press(key::ESCAPE);
     terminal.wait_for("WORKTREES");
     terminal.settle(Duration::from_millis(100));
-    assert_eq!(started_since(before), ["for-each-ref", "log"]);
+    // The commits and the functions of the file, each from HEAD.
+    assert_eq!(
+        started_since(before),
+        ["cat-file", "for-each-ref", "for-each-ref", "log", "ls-tree"]
+    );
 }
 
 #[test]

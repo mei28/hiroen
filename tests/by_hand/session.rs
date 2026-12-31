@@ -107,6 +107,15 @@ impl Session {
         }
     }
 
+    /// Answers only those of the held loads, and leaves the others.
+    pub fn answer_only(&mut self, is_it: impl Fn(&Query) -> bool) {
+        let held = std::mem::take(&mut self.held);
+        let (now, later) = held.into_iter().partition(|(_, query)| is_it(query));
+        self.held = now;
+        self.answer_held();
+        self.held.splice(0..0, later);
+    }
+
     pub fn theme() -> Theme {
         let mut palette = Palette {
             foreground: Some((0xf2, 0xe6, 0xc8)),
