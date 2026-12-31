@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod config;
+pub mod functions;
 pub mod git;
 pub mod highlight;
 pub mod keys;

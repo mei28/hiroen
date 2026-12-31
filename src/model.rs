@@ -2,7 +2,7 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    ops::Range,
+    ops::{Range, RangeInclusive},
     path::PathBuf,
 };
 
@@ -121,6 +121,14 @@ pub struct FileCommit {
     pub path: RepoPath,
     /// Where this commit renamed it from.
     pub old_path: Option<RepoPath>,
+}
+
+/// A function in the text of a file.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Function {
+    pub name: String,
+    /// From the line of its name to its last one, counted from 1.
+    pub lines: RangeInclusive<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
