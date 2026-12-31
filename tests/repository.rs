@@ -14,9 +14,9 @@ use hiroen::{
     git::{GitError, Repository},
     model::{
         Answer, Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail,
-        Contents, DiffRange, DiffTarget, Divergence, FileCommit, Head, LineKind, Lineage, Overview,
-        Patch, Query, RECENT_COMMITS, RefLabel, RepoPath, SeenFunction, Sha, SinceBase, Standing,
-        Worktree, WorktreeDetail, WorktreeState,
+        Contents, DiffRange, DiffTarget, Divergence, FileCommit, Function, FunctionDetail, Head,
+        LineKind, Lineage, Overview, Patch, Query, RECENT_COMMITS, RefLabel, RepoPath,
+        SeenFunction, Sha, SinceBase, Standing, Worktree, WorktreeDetail, WorktreeState,
     },
 };
 use support::{
@@ -1430,27 +1430,297 @@ const SPECIAL_NAMES: [&str; 8] = [
 ];
 
 #[test]
-fn the_functions_are_those_of_the_file_with_exactly_this_name() {
+fn a_function_is_that_of_the_file_with_exactly_this_name() {
+    const NOT_UTF8: &[u8] = b"caf\xe9.rs";
+    let content = |line: &str| format!("\nfn sweep() {{\n    {line};\n}}\n");
     let fixture = Fixture::new();
     fixture.write("ab.rs", "fn decoy() {}\n");
+    fixture.write("one", content("1"));
+    fixture.write("two", content("2"));
     for name in SPECIAL_NAMES {
-        fixture.write(name, "\nfn sweep() {\n    1;\n}\n");
+        fixture.write(name, content("1"));
     }
     fixture.commit("始まり");
-    let not_utf8 = track_a_name_that_is_not_utf8(&fixture, b"caf\xe9.rs", "HEAD:*.rs");
-    fixture.git(&["commit", "--quiet", "--message", "two"]);
+    // After the other commits, which take what is on disk.
+    let mut names = SPECIAL_NAMES.map(RepoPath::new).to_vec();
+    for name in SPECIAL_NAMES {
+        fixture.write(name, content("2"));
+        fixture.commit(&format!("change {name:?}"));
+    }
+    names.push(track_a_name_that_is_not_utf8(
+        &fixture, NOT_UTF8, "HEAD:one",
+    ));
+    fixture.git(&["commit", "--quiet", "--message", "始まり"]);
+    let not_utf8 = track_a_name_that_is_not_utf8(&fixture, NOT_UTF8, "HEAD:two");
+    let subject = format!("change {:?}", not_utf8.as_os_str());
+    fixture.git(&["commit", "--quiet", "--message", &subject]);
     let repository = fixture.open();
 
-    for name in SPECIAL_NAMES.map(RepoPath::new).iter().chain([&not_utf8]) {
-        let query = Query::Functions {
-            path: name.clone(),
-            committed_as: name.clone(),
-        };
+    for name in &names {
+        let (path, committed_as) = (name.clone(), name.clone());
+        let query = Query::Functions { path, committed_as };
         let Ok(Answer::Functions(functions)) = repository.answer(&query) else {
             panic!("no functions of {name:?}");
         };
         assert_eq!(outline(&functions), [("sweep", 2..=4)], "{name:?}");
+
+        let query = Query::Function {
+            path: name.clone(),
+            committed_as: name.clone(),
+            seen: functions[0].clone(),
+        };
+        let Ok(Answer::Function(detail)) = repository.answer(&query) else {
+            panic!("no history of the function in {name:?}");
+        };
+        let change = format!("change {:?}", name.as_os_str());
+        assert_eq!(subjects(&detail.commits), [&change, "始まり"]);
     }
+}
+
+/// The text of functions, each with the lines of its body. An empty line stands between two of them.
+fn source(functions: &[(&str, &[&str])]) -> String {
+    let function = |(name, body): &(&str, &[&str])| {
+        let body: String = body.iter().map(|line| format!("    {line};\n")).collect();
+        format!("fn {name}() {{\n{body}}}\n")
+    };
+    functions
+        .iter()
+        .map(function)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A function as a page keeps it that was opened from the list of the file.
+fn seen(repository: &Repository, path: &str, name: &str) -> SeenFunction {
+    let functions = functions(repository, path);
+    let named: Vec<_> = functions
+        .into_iter()
+        .filter(|seen| seen.function.name == name)
+        .collect();
+    let [seen] = <[_; 1]>::try_from(named).unwrap();
+    seen
+}
+
+/// What the page of a function gets on a refresh.
+fn function_again(
+    repository: &Repository,
+    path: &str,
+    seen: &SeenFunction,
+) -> Result<FunctionDetail, GitError> {
+    let query = Query::Function {
+        path: RepoPath::new(path),
+        committed_as: RepoPath::new(path),
+        seen: seen.clone(),
+    };
+    repository.answer(&query).map(|answer| match answer {
+        Answer::Function(detail) => detail,
+        other => panic!("{other:?}"),
+    })
+}
+
+fn function(repository: &Repository, path: &str, name: &str) -> FunctionDetail {
+    function_again(repository, path, &seen(repository, path, name)).unwrap()
+}
+
+#[test]
+fn follows_a_function_to_the_commit_that_added_it() {
+    let fixture = Fixture::new();
+    let commit = |path: &str, functions: &[(&str, &[&str])], message: &str| {
+        fixture.write(path, source(functions));
+        fixture.commit(message);
+    };
+    let rake: (&str, &[&str]) = ("rake", &["1", "2"]);
+    commit("garden.rs", &[rake], "without it");
+    commit("garden.rs", &[rake, ("sweep", &["1", "2", "3"])], "add it");
+    let rake: (&str, &[&str]) = ("rake", &["1", "2", "3", "4"]);
+    commit("garden.rs", &[rake, ("sweep", &["1", "2", "3"])], "move it");
+    let sweep: (&str, &[&str]) = ("sweep", &["one", "2", "3"]);
+    commit("garden.rs", &[rake, sweep], "change it\n\nbecause");
+    let after: (&str, &[&str]) = ("water", &["one", "2", "3"]);
+    commit("garden.rs", &[rake, sweep, after], "add one after it");
+    let before: (&str, &[&str]) = ("trim", &["one", "2", "3"]);
+    commit(
+        "garden.rs",
+        &[rake, before, sweep, after],
+        "add one before it",
+    );
+    fixture.git(&["mv", "garden.rs", "庭.rs"]);
+    fixture.commit("rename the file");
+    let sweep: (&str, &[&str]) = ("sweep", &["one", "2", "three"]);
+    commit("庭.rs", &[rake, before, sweep, after], "last");
+    fixture.git(&["tag", "v1"]);
+    fixture.write("庭.rs", "");
+    let repository = fixture.open();
+
+    let detail = function(&repository, "庭.rs", "sweep");
+
+    let whole = history(&repository);
+    let expected: Vec<Commit> = ["last", "change it", "add it"]
+        .iter()
+        .map(|subject| whole.iter().find(|c| c.subject == *subject).unwrap())
+        .cloned()
+        .collect();
+    assert_eq!(expected[1].body, "because");
+    assert_eq!(expected[0].refs.len(), 2);
+    assert_eq!(
+        detail,
+        FunctionDetail {
+            tip: whole[0].sha.clone(),
+            path: RepoPath::new("庭.rs"),
+            function: Function {
+                name: "sweep".to_owned(),
+                lines: 14..=18,
+            },
+            commits: expected,
+        }
+    );
+}
+
+/// The page keeps the function as it was when it was opened, and asks again on every refresh.
+#[test]
+fn an_open_function_is_found_again_after_a_commit() {
+    let sweep: (&str, &[&str]) = ("sweep", &["1", "2", "3", "4"]);
+    let changed: (&str, &[&str]) = ("sweep", &["1", "2", "3", "four"]);
+    let renamed: (&str, &[&str]) = ("brush", &["1", "2", "3", "4"]);
+    let rake: (&str, &[&str]) = ("rake", &["5"]);
+    let another = "impl Broom {\n    fn sweep() {\n        6;\n    }\n}\n\n".to_owned();
+    let found = |name: &str, lines, subjects: &[&str]| {
+        let subjects = subjects.iter().map(|subject| (*subject).to_owned());
+        Ok((name.to_owned(), lines, subjects.collect::<Vec<_>>()))
+    };
+    let gone = || {
+        Err(GitError::NoSuchFunction {
+            name: "sweep".to_owned(),
+            path: RepoPath::new("garden.rs"),
+        })
+    };
+    for (commit, content, expected) in [
+        (
+            "nothing",
+            source(&[sweep]),
+            found("sweep", 1..=6, &["始まり"]),
+        ),
+        (
+            "move",
+            source(&[rake, sweep]),
+            found("sweep", 5..=10, &["始まり"]),
+        ),
+        (
+            "change",
+            source(&[changed]),
+            found("sweep", 1..=6, &["change", "始まり"]),
+        ),
+        (
+            "rename",
+            source(&[rake, renamed]),
+            found("brush", 5..=10, &["rename", "始まり"]),
+        ),
+        (
+            "add one of the same name",
+            another + &source(&[sweep]),
+            found("sweep", 7..=12, &["始まり"]),
+        ),
+        ("delete", source(&[rake]), gone()),
+        ("delete all", String::new(), gone()),
+    ] {
+        let fixture = Fixture::new();
+        fixture.write("garden.rs", source(&[sweep]));
+        fixture.commit("始まり");
+        let repository = fixture.open();
+        let seen = seen(&repository, "garden.rs", "sweep");
+        fixture.write("garden.rs", content);
+        let tip = fixture.commit(commit);
+
+        let answer = function_again(&repository, "garden.rs", &seen);
+
+        let answer = answer.map(|detail| {
+            assert_eq!(detail.tip, tip);
+            let subjects = subjects(&detail.commits).into_iter().map(str::to_owned);
+            let subjects = subjects.collect::<Vec<_>>();
+            (detail.function.name, detail.function.lines, subjects)
+        });
+        assert_eq!(answer, expected, "{commit}");
+    }
+}
+
+#[test]
+fn an_open_function_is_gone_with_its_file_and_with_the_last_commit() {
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", source(&[("sweep", &["1"])]));
+    fixture.commit("始まり");
+    let repository = fixture.open();
+    let seen = seen(&repository, "garden.rs", "sweep");
+    let gone = Err(GitError::NoSuchFunction {
+        name: "sweep".to_owned(),
+        path: RepoPath::new("garden.rs"),
+    });
+
+    fixture.git(&["switch", "--quiet", "--orphan", "empty"]);
+    assert_eq!(function_again(&repository, "garden.rs", &seen), gone);
+    fixture.commit("without the file");
+    let answer = function_again(&repository, "garden.rs", &seen);
+    assert_eq!(answer, gone);
+    assert_eq!(
+        answer.unwrap_err().to_string(),
+        "function sweep no longer exists in garden.rs"
+    );
+}
+
+#[test]
+fn an_open_function_has_the_history_of_the_branch_that_is_checked_out() {
+    let fixture = Fixture::new();
+    let sweep = |line: &str| source(&[("sweep", &["1", line])]);
+    fixture.write("garden.rs", sweep("2"));
+    fixture.commit("始まり");
+    fixture.git(&["branch", "other"]);
+    fixture.write("garden.rs", sweep("two"));
+    fixture.commit("at once");
+    let repository = fixture.open();
+    let seen = seen(&repository, "garden.rs", "sweep");
+    fixture.git(&["switch", "--quiet", "other"]);
+    fixture.write("garden.rs", sweep("zwei"));
+    fixture.commit("a detour");
+    fixture.write("garden.rs", sweep("two"));
+    let tip = fixture.commit("the same in the end");
+
+    let detail = function_again(&repository, "garden.rs", &seen).unwrap();
+
+    assert_eq!(detail.tip, tip);
+    assert_eq!(detail.function, seen.function);
+    assert_eq!(
+        subjects(&detail.commits),
+        ["the same in the end", "a detour", "始まり"]
+    );
+}
+
+/// The page keeps the names of the file too.
+#[test]
+fn an_open_function_is_found_after_the_rename_of_its_file_is_committed() {
+    let fixture = Fixture::new();
+    let sweep: (&str, &[&str]) = ("sweep", &["1", "2", "3", "4", "5"]);
+    fixture.write("old.rs", source(&[sweep]));
+    fixture.commit("始まり");
+    fixture.git(&["mv", "old.rs", "new.rs"]);
+    let repository = fixture.open();
+    let [seen] = <[_; 1]>::try_from(functions_of(&repository, "new.rs", "old.rs")).unwrap();
+    let query = Query::Function {
+        path: RepoPath::new("new.rs"),
+        committed_as: RepoPath::new("old.rs"),
+        seen,
+    };
+    let ask = || match repository.answer(&query) {
+        Ok(Answer::Function(detail)) => (
+            detail.path.display(),
+            detail.function.lines,
+            detail.commits.len(),
+        ),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(ask(), ("old.rs".to_owned(), 1..=7, 1));
+
+    fixture.write("new.rs", source(&[("rake", &["1"]), sweep]));
+    fixture.commit("rename");
+    assert_eq!(ask(), ("new.rs".to_owned(), 5..=11, 1));
 }
 
 #[test]
@@ -2156,14 +2426,20 @@ fn changes_nothing_starts_nothing_and_connects_to_nobody() {
         assert_eq!(answer, expected);
     }
     assert_eq!(answers.len(), expected.len());
-    let functions = answers.iter().filter_map(|(_, answer)| match answer {
-        Ok(Answer::Functions(functions)) if !functions.is_empty() => Some(outline(functions)),
+    // Without a rename and a merge in the history of a function, less would be asked.
+    let histories = answers.iter().filter_map(|(_, answer)| match answer {
+        Ok(Answer::Function(detail)) => Some((
+            detail.function.name.as_str(),
+            detail.function.lines.clone(),
+            subjects(&detail.commits),
+        )),
         _ => None,
     });
-    let of_one_file = vec![("rake", 1..=3), ("sweep", 5..=13)];
+    let changed = vec!["submodule", "merge", "signed", "side", "two"];
+    let of_one_file = [("sweep", 5..=13, changed), ("rake", 1..=3, vec!["two"])];
     assert_eq!(
-        functions.collect::<Vec<_>>(),
-        [of_one_file.clone(), of_one_file]
+        histories.collect::<Vec<_>>(),
+        [of_one_file.clone(), of_one_file].concat()
     );
     let failures: Vec<_> = answers
         .iter()
@@ -2184,6 +2460,14 @@ fn changes_nothing_starts_nothing_and_connects_to_nobody() {
     for (_, reason) in &failures {
         assert!(reason.contains("lazy fetching disabled"), "{reason}");
     }
+}
+
+/// The first two numbers.
+fn version_of_git(fixture: &Fixture) -> (u32, u32) {
+    let version = fixture.git(&["version"]);
+    let number = version.strip_prefix("git version ").unwrap();
+    let mut parts = number.split('.').map(|part| part.parse().unwrap());
+    (parts.next().unwrap(), parts.next().unwrap())
 }
 
 /// Without this, the test above could pass because nothing in the repository is a danger.
@@ -2232,6 +2516,19 @@ fn plain_git_falls_for_every_trap_in_the_hostile_repository() {
         ["textconv"]
     );
     assert_eq!(starts(&["log"]), ["gpg"]);
+    let log_of_lines = [
+        "-c",
+        "log.showSignature=false",
+        "log",
+        "-L5,13:textconv-renamed.rs",
+    ];
+    // Older versions show the lines as they are.
+    let expected: &[&str] = if version_of_git(fixture) >= (2, 54) {
+        &["textconv"]
+    } else {
+        &[]
+    };
+    assert_eq!(starts(&log_of_lines), expected);
 
     assert!(!hostile.was_contacted());
     let commit = hostile.incomplete.as_str();

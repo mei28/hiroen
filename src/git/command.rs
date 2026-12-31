@@ -3,6 +3,7 @@
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Read as _},
+    ops::RangeInclusive,
     path::Path,
     process::{Child, Command, Stdio},
     thread,
@@ -45,6 +46,13 @@ pub(super) enum Read<'a> {
     FileLog {
         tip: &'a Sha,
         path: &'a RepoPath,
+    },
+    /// The commits of `tip` that changed these lines of a file, past its renames and up to the one that
+    /// added them. Not those that only moved them.
+    LinesLog {
+        tip: &'a Sha,
+        path: &'a RepoPath,
+        lines: &'a RangeInclusive<u32>,
     },
     CommitCount {
         tip: &'a Sha,
@@ -253,6 +261,15 @@ impl Read<'_> {
                 names(&[path]),
             ]
             .concat(),
+            // git lists branch by branch otherwise, and not by date as it does without `-L`.
+            Read::LinesLog { tip, path, lines } => [
+                words(["log", "-z", COMMIT_FORMAT]),
+                words(DIFF_OPTIONS),
+                words(["--no-patch", "--date-order"]),
+                vec![lines_of(path, lines)],
+                words(["--end-of-options", tip.as_str(), "--"]),
+            ]
+            .concat(),
             Read::CommitCount { tip } => words([
                 "rev-list",
                 "--count",
@@ -350,6 +367,13 @@ fn diff<const N: usize>(
         names(paths),
     ]
     .concat()
+}
+
+/// `-L<first>,<last>:<path>`. git takes everything after the first colon for the name.
+fn lines_of(path: &RepoPath, lines: &RangeInclusive<u32>) -> OsString {
+    let mut option = OsString::from(format!("-L{},{}:", lines.start(), lines.end()));
+    option.push(path.as_os_str());
+    option
 }
 
 fn words<const N: usize>(words: [&str; N]) -> Vec<OsString> {

@@ -140,6 +140,17 @@ pub struct SeenFunction {
     pub function: Function,
 }
 
+/// A function as the last commit has it, and what led to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionDetail {
+    pub tip: Sha,
+    /// The name of the file in `tip`.
+    pub path: RepoPath,
+    pub function: Function,
+    /// The commits that changed it, newest first.
+    pub commits: Vec<Commit>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Divergence {
     pub ahead: u32,
@@ -328,6 +339,12 @@ pub enum Query {
         path: RepoPath,
         committed_as: RepoPath,
     },
+    /// The commits of the current HEAD that changed one function.
+    Function {
+        path: RepoPath,
+        committed_as: RepoPath,
+        seen: SeenFunction,
+    },
     Commit(Sha),
     /// A local branch, by name.
     Branch(String),
@@ -344,6 +361,7 @@ pub enum Answer {
     File(Vec<FileCommit>),
     /// In the order of the file. Empty if hiroen finds none, or if the last commit has no such file.
     Functions(Vec<SeenFunction>),
+    Function(FunctionDetail),
     Commit(CommitDetail),
     Branch(BranchDetail),
     Worktree(WorktreeDetail),

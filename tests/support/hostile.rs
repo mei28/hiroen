@@ -374,7 +374,17 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
                     })
                 }));
             }
-            Ok(Answer::Functions(_) | Answer::Diff(_)) | Err(_) => {}
+            Ok(Answer::Functions(functions)) => {
+                let Query::Functions { path, committed_as } = &query else {
+                    panic!("{query:?} is not about functions");
+                };
+                left.extend(functions.iter().map(|seen| Query::Function {
+                    path: path.clone(),
+                    committed_as: committed_as.clone(),
+                    seen: seen.clone(),
+                }));
+            }
+            Ok(Answer::Function(_) | Answer::Diff(_)) | Err(_) => {}
         }
         answers.push((query, answer));
     }

@@ -1,19 +1,20 @@
-//! The functions of a file as the last commit has them.
+//! The functions of a file as the last commit has them, and the commits that changed one of them.
 
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
+    thread,
 };
 
 use super::{
     GitError, Repository, ask,
     command::Read,
     file_version::{FileVersion, content, version_in},
-    lock, parse,
+    joined, lock, parse, past,
 };
 use crate::{
     functions,
-    model::{Function, RepoPath, SeenFunction},
+    model::{Function, FunctionDetail, RepoPath, SeenFunction},
 };
 
 /// Empty until one thread has searched the file. The others wait for it.
@@ -26,17 +27,17 @@ pub(super) struct KnownFunctions(Mutex<HashMap<FileVersion, Search>>);
 
 impl KnownFunctions {
     /// Searches a version once, although two threads ask for it at the same time.
-    fn of(
+    pub(super) fn of<C: AsRef<[u8]>>(
         &self,
         file: &FileVersion,
-        content: impl FnOnce() -> Result<Vec<u8>, GitError>,
+        content: impl FnOnce() -> Result<C, GitError>,
     ) -> Result<Arc<[Function]>, GitError> {
         let known = Arc::clone(lock(&self.0).entry(file.clone()).or_default());
         if let Some(functions) = known.get() {
             return Ok(Arc::clone(functions));
         }
         let content = content()?;
-        let functions = known.get_or_init(|| functions::find(&file.path, &content).into());
+        let functions = known.get_or_init(|| functions::find(&file.path, content.as_ref()).into());
         Ok(Arc::clone(functions))
     }
 }
@@ -65,6 +66,73 @@ pub(super) fn of_file(
             function: function.clone(),
         })
         .collect())
+}
+
+/// Fails when the last commit has no such function any more.
+pub(super) fn history(
+    repository: &Repository,
+    path: &RepoPath,
+    committed_as: &RepoPath,
+    seen: &SeenFunction,
+) -> Result<FunctionDetail, GitError> {
+    let gone = || GitError::NoSuchFunction {
+        name: seen.function.name.clone(),
+        path: path.clone(),
+    };
+    let top_level = repository.top_level();
+    let refs = ask(top_level, Read::Refs, parse::refs)?;
+    let tip = &refs.head().ok_or_else(gone)?.target;
+    let file = version_in(top_level, tip, &[path, committed_as])?.ok_or_else(gone)?;
+    let function = if file.version == seen.version {
+        seen.function.clone()
+    } else {
+        // The page was opened while the file still had this name in the last commit.
+        let old = FileVersion {
+            path: committed_as.clone(),
+            version: seen.version.clone(),
+        };
+        follow(repository, &seen.function, &old, &file)?.ok_or_else(gone)?
+    };
+    let log = Read::LinesLog {
+        tip,
+        path: &file.path,
+        lines: &function.lines,
+    };
+    Ok(FunctionDetail {
+        commits: past::commits(top_level, &refs, log)?,
+        tip: tip.clone(),
+        path: file.path,
+        function,
+    })
+}
+
+/// What a function of the `old` version is in the `new` one. None when it is gone.
+fn follow(
+    repository: &Repository,
+    function: &Function,
+    old: &FileVersion,
+    new: &FileVersion,
+) -> Result<Option<Function>, GitError> {
+    let read = |file: &FileVersion| {
+        let content = content(repository.top_level(), &file.version)?;
+        let functions = repository.functions.of(file, || Ok(&content))?;
+        Ok((content, functions))
+    };
+    let (old, new) = thread::scope(|scope| {
+        let old = scope.spawn(|| read(old));
+        let new = read(new);
+        (joined(old), new)
+    });
+    let ((old, old_functions), (new, new_functions)) = (old?, new?);
+    let old = functions::Version {
+        content: &old,
+        functions: &old_functions,
+    };
+    let new = functions::Version {
+        content: &new,
+        functions: &new_functions,
+    };
+    Ok(functions::follow(function, old, new).cloned())
 }
 
 #[cfg(test)]

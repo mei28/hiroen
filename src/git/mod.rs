@@ -51,6 +51,9 @@ pub enum GitError {
     /// The branch was there when its name was read.
     #[error("branch {0} no longer exists")]
     NoSuchBranch(String),
+    /// The function was there when its page was opened.
+    #[error("function {name} no longer exists in {}", path.display())]
+    NoSuchFunction { name: String, path: RepoPath },
     /// An untracked file, which hiroen reads itself.
     #[error("cannot read {}: {reason}", path.display())]
     Unreadable { path: RepoPath, reason: String },
@@ -120,6 +123,11 @@ impl Repository {
             Query::Functions { path, committed_as } => {
                 functions::of_file(self, path, committed_as).map(Answer::Functions)
             }
+            Query::Function {
+                path,
+                committed_as,
+                seen,
+            } => functions::history(self, path, committed_as, seen).map(Answer::Function),
             Query::Commit(sha) => history::commit(&self.top_level, sha).map(Answer::Commit),
             Query::Branch(name) => history::branch(self, name).map(Answer::Branch),
             Query::Worktree(path) => worktrees::detail(self, path).map(Answer::Worktree),
