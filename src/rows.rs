@@ -5,6 +5,7 @@ use std::{
     fmt::Display,
     path::{Path, PathBuf},
     rc::Rc,
+    slice,
 };
 
 use crate::{
@@ -418,13 +419,36 @@ pub fn history(commits: &[Commit], now: Timestamp) -> Vec<Row> {
         .collect()
 }
 
-pub fn file(commits: &[FileCommit], now: Timestamp) -> Vec<Row> {
-    let mut rows = vec![Row::heading("COMMITS", Some(commits.len()))];
+/// The change of the file that is not committed, if there is one, and its commits.
+pub fn file(
+    path: &RepoPath,
+    commits: &[FileCommit],
+    overview: Option<&Overview>,
+    now: Timestamp,
+) -> Vec<Row> {
+    let mut rows = vec![];
+    if let Some(overview) = overview
+        && let Some(change) = change_of(path, &overview.changes)
+    {
+        rows.extend(change_rows(slice::from_ref(change), &overview.work_tree));
+        rows.push(Row::blank());
+    }
+    rows.push(Row::heading("COMMITS", Some(commits.len())));
     if commits.is_empty() {
         rows.push(message(Role::Dim, "This file has no commit yet"));
     }
     rows.extend(file_commits(commits, now));
     rows
+}
+
+/// Also under another name, if the file was renamed since its page was opened. A file that is
+/// untracked and also deleted in the index comes second as untracked.
+fn change_of<'a>(path: &RepoPath, changes: &'a [ChangedFile]) -> Option<&'a ChangedFile> {
+    let now = changes.iter().rfind(|file| file.path == *path);
+    now.or_else(|| {
+        let mut changes = changes.iter();
+        changes.rfind(|file| file.old_path.as_ref() == Some(path))
+    })
 }
 
 /// The commits of one file. Each opens what it did to the file, under the name the file had then.

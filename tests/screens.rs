@@ -15,8 +15,9 @@ use hiroen::{
     git::GitError,
     keys::{Key, Keys},
     model::{
-        Answer, ChangeKind, Churn, DiffRange, DiffTarget, FileCommit, Head, LineKind, Lineage,
-        Overview, Patch, Query, RepoPath, Standing, Syntax, SyntaxSpans, Worktree, WorktreeState,
+        Answer, ChangeKind, ChangedFile, Churn, DiffRange, DiffTarget, FileCommit, Head, LineKind,
+        Lineage, Overview, Patch, Query, RepoPath, Standing, Syntax, SyntaxSpans, Worktree,
+        WorktreeState,
     },
     theme::Tint,
 };
@@ -2364,12 +2365,26 @@ fn the_list_of_keys_over_a_search_takes_the_keys_and_leads_back_to_it() {
     assert_screen(session.lines(), before);
 }
 
-/// The first page of a file, opened from a search.
+/// A file that the standard repository lists as changed.
+const FLOAT: &str = ".config/rex/float.lua";
+
+/// The page of a file without a change, opened from a search.
 fn open_a_file(world: World, height: u16) -> Session {
-    let mut session = Session::open(world, 100, height);
+    open_found(with_changes(world, vec![]), 100, height)
+}
+
+/// The page of the file as the repository has it.
+fn open_found(world: World, width: u16, height: u16) -> Session {
+    let mut session = Session::open(world, width, height);
     search(&mut session, "float.lua");
     session.press(Open);
     session
+}
+
+/// With these changes of the file and none of another one.
+fn with_changes(mut world: World, changes: Vec<ChangedFile>) -> World {
+    world.overview.changes = changes;
+    world
 }
 
 /// The screen of the contract, without the functions that come later.
@@ -2498,6 +2513,189 @@ fn a_refresh_brings_a_new_commit_of_a_file_and_keeps_the_row() {
     assert_eq!(lines[2], "  COMMITS 4");
     assert!(lines[3].contains("the newest"));
     assert_eq!(session.selected(), selected);
+}
+
+#[test]
+fn a_file_with_a_change_shows_it_above_its_commits() {
+    let mut session = open_found(World::new(), 80, 13);
+    assert_screen(
+        session.lines(),
+        screen(
+            80,
+            "
+  dotfiles › .config/rex/float.lua
+───
+  CHANGES 1
+▎   M  .config/rex/float.lua ‖ +37 −11
+
+  COMMITS 3
+    ● feat(rex): float over the window ‖ 5183bda    2h
+    ● refactor(rex): move the float toggle ‖ 7f9ccd2    3h
+    ● feat(rex): open DiffDeck ‖ 84b38cc   20h
+
+
+───
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
+        ),
+    );
+    session.press(NextGroup);
+    assert!(session.selected().starts_with("● feat(rex): float over"));
+}
+
+#[test]
+fn an_untracked_file_shows_its_change_above_the_commits_it_does_not_have() {
+    let mut world = with_changes(
+        World::new(),
+        vec![file(FLOAT, ChangeKind::Untracked, 21, 0)],
+    );
+    world.file_history = vec![];
+    let mut session = open_found(world, 80, 30);
+    let lines = session.lines();
+    assert_eq!(lines[2], "  CHANGES 1");
+    assert!(lines[3].starts_with("▎   +  .config/rex/float.lua"));
+    assert_eq!(
+        lines[4..8],
+        ["", "  COMMITS 0", "    This file has no commit yet", ""]
+    );
+}
+
+/// The query of the page that the selected row opens. The row stays selected.
+fn opened_by(session: &mut Session) -> Query {
+    session.hold = true;
+    session.press(Open);
+    let (_, query) = session.held.remove(0);
+    session.held.clear();
+    session.press(Back);
+    session.hold = false;
+    query
+}
+
+/// Staged, untracked, renamed without a commit, and two changes: deleted in the index, and there
+/// again on disk.
+#[test]
+fn the_change_of_a_file_is_the_last_row_that_the_first_screen_has_for_it() {
+    let staged = ChangedFile {
+        staged: true,
+        ..file(FLOAT, ChangeKind::Modified, 3, 1)
+    };
+    let renamed = ChangedFile {
+        old_path: Some(RepoPath::new("window.lua")),
+        ..file(FLOAT, ChangeKind::Renamed, 0, 2)
+    };
+    let untracked = file(FLOAT, ChangeKind::Untracked, 21, 0);
+    let deleted = file(FLOAT, ChangeKind::Deleted, 0, 40);
+    for (changes, row) in [
+        (vec![staged], "M● .config/rex/float.lua"),
+        (vec![renamed], "R  .config/rex/float.lua"),
+        (vec![untracked.clone()], "+  .config/rex/float.lua"),
+        (vec![deleted, untracked], "+  .config/rex/float.lua"),
+    ] {
+        let mut first_screen = Session::open(with_changes(World::new(), changes.clone()), 80, 30);
+        first_screen.press_all(vec![Down; changes.len() - 1]);
+        let mut page = open_found(with_changes(World::new(), changes), 80, 30);
+        assert!(page.selected().starts_with(row), "{}", page.selected());
+        assert_eq!(page.lines()[2], "  CHANGES 1");
+        assert_eq!(page.selected(), first_screen.selected());
+        assert_eq!(opened_by(&mut page), opened_by(&mut first_screen));
+    }
+}
+
+#[test]
+fn the_change_of_a_file_opens_as_its_diff_and_left_leads_back_to_it() {
+    let mut session = open_found(World::new(), 100, 30);
+    let page = session.lines();
+    let target = DiffTarget {
+        path: RepoPath::new(FLOAT),
+        old_path: None,
+        range: DiffRange::Uncommitted {
+            work_tree: "/home/mei/dotfiles".into(),
+        },
+    };
+    assert_eq!(opened_by(&mut session), Query::Diff(target));
+    session.press(Open);
+    let lines = session.lines();
+    assert_eq!(lines[0], "  dotfiles › .config/rex/float.lua   +3 −1");
+    assert!(lines[2].starts_with("    @@ 9"), "{lines:#?}");
+    session.press(Back);
+    assert_screen(session.lines(), page);
+}
+
+/// Whether the change is committed or thrown away, and whichever answer comes first. A page below
+/// another one is not asked again, but the overview is.
+#[test]
+fn the_change_of_a_file_goes_when_a_refresh_does_not_list_it_any_more() {
+    let new = FileCommit {
+        commit: commit("abcdef0", MINUTE, "feat(rex): the change"),
+        ..file_history().remove(0)
+    };
+    for committed in [vec![], vec![new]] {
+        for (overview_comes_first, is_on_top) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let mut session = open_found(World::new(), 100, 30);
+            assert_eq!(session.lines()[2], "  CHANGES 1");
+            if !is_on_top {
+                session.press_all([Down, Open]);
+            }
+            session.world.overview.changes.remove(3);
+            session.world.file_history = [&committed[..], &file_history()].concat();
+            session.hold = true;
+            session.refresh();
+            if overview_comes_first {
+                session.held.reverse();
+            }
+            session.answer_held();
+            if !is_on_top {
+                session.press(Back);
+            }
+            let lines = session.lines();
+            let commits = 3 + if is_on_top { committed.len() } else { 0 };
+            assert_eq!(lines[2], format!("  COMMITS {commits}"));
+            assert!(session.selected().starts_with('●'), "{lines:#?}");
+        }
+    }
+}
+
+/// The page is below another one. The diff on top is about a commit and is not asked again.
+#[test]
+fn a_new_change_reaches_the_page_of_a_file_below_another_page() {
+    let mut session = open_a_file(World::new(), 30);
+    session.press(Open);
+    let new = file(FLOAT, ChangeKind::Modified, 5, 6);
+    session.world.overview.changes.push(new);
+    session.refresh();
+    session.press(Back);
+    let lines = session.lines();
+    assert_eq!(lines[2], "  CHANGES 1");
+    assert!(lines[3].ends_with("+5 −6"), "{lines:#?}");
+    assert!(session.selected().starts_with("● feat(rex): float over"));
+}
+
+/// The page keeps the name it was opened with, and the overview knows the new one.
+#[test]
+fn a_file_that_is_renamed_while_its_page_is_open_keeps_its_change() {
+    let mut session = open_found(World::new(), 100, 30);
+    session.world.overview.changes[3] = ChangedFile {
+        old_path: Some(RepoPath::new(FLOAT)),
+        ..file(".config/rex/window.lua", ChangeKind::Renamed, 1, 0)
+    };
+    session.refresh();
+    let lines = session.lines();
+    assert_eq!(lines[2], "  CHANGES 1");
+    assert!(session.selected().starts_with("R  .config/rex/window.lua"));
+}
+
+#[test]
+fn a_search_on_the_page_of_a_file_finds_its_change() {
+    let mut session = open_found(World::new(), 100, 30);
+    session.press(Last);
+    search(&mut session, "float");
+    let lines = session.lines();
+    assert_eq!(lines[2..4], ["  /float▏", "  CHANGES 1"]);
+    assert!(lines[4].starts_with("▎   M  .config/rex/float.lua"));
+    assert_eq!(lines[5], "  COMMITS 2");
+    session.press(Leave);
+    assert!(session.selected().starts_with("M  .config/rex/float.lua"));
 }
 
 /// It is a folder with a history of its own, which this repository does not know.

@@ -14,8 +14,8 @@ use crate::{
     git::GitError,
     keys::{Hints, Keys},
     model::{
-        Answer, Contents, DiffRange, Overview, Patch, PatchLine, Query, RepoPath, SyntaxSpans,
-        Timestamp,
+        Answer, Contents, DiffRange, FileCommit, Overview, Patch, PatchLine, Query, RepoPath,
+        SyntaxSpans, Timestamp,
     },
     rows::{self, Item, Kind, Open, Row, RowId, Span},
     search::{self, Words},
@@ -313,6 +313,7 @@ impl App {
         let waits = |page: &&mut Page| page.load == Some(load);
         if let Some(page) = self.nested.iter_mut().find(waits) {
             let error = page.receive(load, answer, home, now.unix, self.body);
+            page.arrange(self.overview.overview(), now.unix, self.body);
             page.narrow(None, self.body);
             return error;
         }
@@ -321,6 +322,10 @@ impl App {
         let error = page.receive(load, answer, home, now.unix, self.body);
         self.gather(now.unix);
         self.overview.narrow(self.everything.as_ref(), self.body);
+        for page in &mut self.nested {
+            page.arrange(self.overview.overview(), now.unix, self.body);
+            page.narrow(None, self.body);
+        }
         error
     }
 
@@ -580,6 +585,8 @@ enum State {
     /// The search needs these two answers together, also when only one of them is new.
     Overview(Overview),
     Contents(Contents),
+    /// Its rows also need the overview, which knows the change of the file.
+    File(Vec<FileCommit>),
     Diff(Diff),
 }
 
@@ -603,6 +610,13 @@ impl Page {
             },
             load: None,
             search: None,
+        }
+    }
+
+    fn overview(&self) -> Option<&Overview> {
+        match &self.state {
+            State::Overview(overview) => Some(overview),
+            _ => None,
         }
     }
 
@@ -759,6 +773,14 @@ impl Page {
         }
     }
 
+    /// Puts the rows of a file together, whenever one of the answers they come from is new.
+    fn arrange(&mut self, overview: Option<&Overview>, now: Timestamp, body: Rect) {
+        if let (Query::File { path, .. }, State::File(commits)) = (&self.query, &self.state) {
+            let rows = rows::file(path, commits, overview, now);
+            self.list.replace(rows, self.height(body));
+        }
+    }
+
     /// Turns an answer into rows. None means that the rows stay as they are.
     fn take(
         &mut self,
@@ -782,10 +804,10 @@ impl Page {
                 self.state = State::Contents(contents);
                 return None;
             }
-            (Query::File { .. }, Answer::File(commits)) => rows::Page {
-                header: mem::take(&mut self.header),
-                rows: rows::file(&commits, now),
-            },
+            (Query::File { .. }, Answer::File(commits)) => {
+                self.state = State::File(commits);
+                return None;
+            }
             (Query::Commit(_), Answer::Commit(detail)) => rows::commit(&detail, now),
             (Query::Branch(_), Answer::Branch(detail)) => rows::branch(&detail, now),
             (Query::Worktree(_), Answer::Worktree(detail)) => rows::worktree(&detail, home, now),
