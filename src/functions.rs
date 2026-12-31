@@ -9,6 +9,7 @@ use std::{
     sync::LazyLock,
 };
 
+use similar::{Algorithm, DiffOp, DiffTag, capture_diff_slices};
 use syntect::parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference};
 
 use crate::{
@@ -257,17 +258,110 @@ pub struct Version<'a> {
 }
 
 /// What `function` of the `old` version has become in the `new` one. None when it is gone.
-pub fn follow<'a>(_function: &Function, _old: Version, _new: Version<'a>) -> Option<&'a Function> {
-    todo!()
+///
+/// A name that both versions have just once decides. Otherwise it is the function to which the
+/// lines have gone, if that has the same name or, after a renaming, more than half of the lines.
+pub fn follow<'a>(function: &Function, old: Version, new: Version<'a>) -> Option<&'a Function> {
+    if let Some(same) = by_name(&function.name, old, new) {
+        return Some(same);
+    }
+    let difference = Difference::between(old.content, new.content);
+    let claims = new.functions.iter().filter_map(|candidate| {
+        let claim = difference.claim(function, candidate)?;
+        let is_free = by_name(&candidate.name, old, new).is_none();
+        is_free.then_some((claim, candidate))
+    });
+    let (claim, heir) = claims.max_by_key(|(claim, _)| *claim)?;
+    // When one of two functions of the same name is deleted, the lines of both can lead to the one
+    // that is left.
+    let mut others = old.functions.iter();
+    let is_taken = others.any(|other| difference.claim(other, heir) > Some(claim));
+    (!is_taken).then_some(heir)
+}
+
+/// The function with this name in the `new` version, if both versions have just one.
+fn by_name<'a>(name: &str, old: Version, new: Version<'a>) -> Option<&'a Function> {
+    only(old.functions, name).and_then(|_| only(new.functions, name))
+}
+
+fn only<'a>(functions: &'a [Function], name: &str) -> Option<&'a Function> {
+    let mut named = functions.iter().filter(|function| function.name == name);
+    let first = named.next()?;
+    named.next().is_none().then_some(first)
 }
 
 /// Where `lines` of the `old` text are in the `new` one. None when nothing is there in their place.
 pub fn follow_lines(
-    _lines: &RangeInclusive<u32>,
-    _old: &[u8],
-    _new: &[u8],
+    lines: &RangeInclusive<u32>,
+    old: &[u8],
+    new: &[u8],
 ) -> Option<RangeInclusive<u32>> {
-    todo!()
+    let place = Difference::between(old, new).place(&indexes(lines))?;
+    Some(number(place.start)..=number(place.end - 1))
+}
+
+fn indexes(lines: &RangeInclusive<u32>) -> Range<usize> {
+    *lines.start() as usize - 1..*lines.end() as usize
+}
+
+/// What stays and what changes between the lines of two texts.
+struct Difference<'a> {
+    old: Vec<&'a [u8]>,
+    new: Vec<&'a [u8]>,
+    parts: Vec<DiffOp>,
+}
+
+/// How well a function of the new text goes with one of the old text: whether it has the same name,
+/// and then how many lines both have.
+type Claim = (bool, usize);
+
+impl<'a> Difference<'a> {
+    fn between(old: &'a [u8], new: &'a [u8]) -> Self {
+        let lines_of = |text: &'a [u8]| text.split_inclusive(|&byte| byte == b'\n').collect();
+        let (old, new): (Vec<_>, Vec<_>) = (lines_of(old), lines_of(new));
+        let parts = capture_diff_slices(Algorithm::Myers, &old, &new);
+        Self { old, new, parts }
+    }
+
+    /// From the first to the last line of the new text that is there for one of `lines`. In a part
+    /// that changed, the first old line has become the first new one, the second the second, and
+    /// the last one all that are left.
+    fn place(&self, lines: &Range<usize>) -> Option<Range<usize>> {
+        let mut places = self.parts.iter().filter_map(|part| {
+            let (old, new) = (part.old_range(), part.new_range());
+            let (start, end) = (lines.start.max(old.start), lines.end.min(old.end));
+            if start >= end {
+                return None;
+            }
+            let place = |line: usize| (new.start + (line - old.start)).min(new.end);
+            let until = if end == old.end { new.end } else { place(end) };
+            (place(start) < until).then(|| place(start)..until)
+        });
+        let first = places.next()?;
+        let end = places.next_back().map_or(first.end, |last| last.end);
+        Some(first.start..end)
+    }
+
+    /// None when `new` is not where `old` was, or has another name and at most half of its lines.
+    fn claim(&self, old: &Function, new: &Function) -> Option<Claim> {
+        let (old_lines, new_lines) = (indexes(&old.lines), indexes(&new.lines));
+        let place = self.place(&old_lines)?;
+        if place.end <= new_lines.start || new_lines.end <= place.start {
+            return None;
+        }
+        let shared = self.shared(&old_lines, &new_lines);
+        let has_same_name = old.name == new.name;
+        (has_same_name || shared * 2 > old_lines.len()).then_some((has_same_name, shared))
+    }
+
+    /// Compares only these lines. The difference of the whole texts can give a `}` of one function
+    /// to the next one.
+    fn shared(&self, old: &Range<usize>, new: &Range<usize>) -> usize {
+        let (old, new) = (&self.old[old.clone()], &self.new[new.clone()]);
+        let parts = capture_diff_slices(Algorithm::Myers, old, new);
+        let same = parts.iter().filter(|part| part.tag() == DiffTag::Equal);
+        same.map(|part| part.old_range().len()).sum()
+    }
 }
 
 #[cfg(test)]
@@ -885,5 +979,178 @@ mod tests {
 
         let too_large = format!("{largest} ");
         assert_eq!(found("a.rs", too_large.as_bytes()), []);
+    }
+
+    /// Texts of an old and a new version, a line of the old one where a function starts, and the
+    /// name, the first and the last line of what it has become.
+    type Step<'a> = (&'a str, u32, &'a str, Option<(&'a str, u32, u32)>);
+
+    fn check_steps(steps: &[Step]) {
+        let path = RepoPath::new("a.rs");
+        for (old, first, new, expected) in steps {
+            let (old_functions, new_functions) =
+                (find(&path, old.as_bytes()), find(&path, new.as_bytes()));
+            let mut started = old_functions.iter();
+            let function = started.find(|function| function.lines.start() == first);
+            let followed = follow(
+                function.expect("a function starts there"),
+                Version {
+                    content: old.as_bytes(),
+                    functions: &old_functions,
+                },
+                Version {
+                    content: new.as_bytes(),
+                    functions: &new_functions,
+                },
+            );
+            let expected = expected.map(|(name, first, last)| Function {
+                name: name.to_owned(),
+                lines: first..=last,
+            });
+            assert_eq!(followed, expected.as_ref(), "{old}\n->\n{new}");
+        }
+    }
+
+    #[test]
+    fn follows_a_function_by_its_name() {
+        let old = "fn a() {\n    b();\n    c();\n}\n\nfn d() { e() }\n\nfn f() {\n    g();\n}\n";
+        check_steps(&[
+            // Moved by the lines above it.
+            (old, 8, &format!("use h;\n\n{old}"), Some(("f", 10, 12))),
+            // Changed on its only line.
+            (old, 6, &old.replace("e()", "h(1)"), Some(("d", 6, 6))),
+            // Moved to the other end of the file, and changed.
+            (
+                old,
+                1,
+                "fn d() { e() }\n\nfn f() {\n    g();\n}\n\nfn a() {\n    h();\n}\n",
+                Some(("a", 7, 9)),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn follows_lines_to_where_they_stand() {
+        let old = "a\nb\nc\nd\ne\n";
+        type Lines = RangeInclusive<u32>;
+        let cases: &[(Lines, &str, Option<Lines>)] = &[
+            (2..=4, old, Some(2..=4)),
+            (2..=4, "x\ny\na\nb\nc\nd\ne\n", Some(4..=6)),
+            (2..=4, "a\nb\nc\nd\nx\n", Some(2..=4)),
+            // A line that is new inside of them, and one right above them.
+            (2..=4, "a\nb\nx\nc\nd\ne\n", Some(2..=5)),
+            (2..=4, "a\nx\nb\nc\nd\ne\n", Some(3..=5)),
+            // Changed to fewer and to more.
+            (2..=4, "a\nx\ne\n", Some(2..=2)),
+            (2..=4, "a\nw\nx\ny\nz\ne\n", Some(2..=5)),
+            // Only a part of what changed: the lines go in pairs, and the last one gets the rest.
+            (1..=2, "a\nw\nx\ny\nz\ne\n", Some(1..=2)),
+            (4..=5, "a\nw\nx\ny\nz\ne\n", Some(4..=6)),
+            // Some are left.
+            (1..=1, "a\ne\n", Some(1..=1)),
+            (2..=4, "a\nd\ne\n", Some(2..=2)),
+            // None is.
+            (2..=4, "a\ne\n", None),
+            (4..=4, "a\nx\ne\n", None),
+            (2..=4, "", None),
+        ];
+        for (lines, new, expected) in cases {
+            let followed = follow_lines(lines, old.as_bytes(), new.as_bytes());
+            assert_eq!(followed, *expected, "{lines:?}\n{new}");
+        }
+    }
+
+    #[test]
+    fn follows_a_function_to_its_new_name() {
+        let old = "fn a() {\n    b();\n    c();\n}\n\nfn d() { e() }\n\nfn f() {\n    g();\n}\n";
+        check_steps(&[
+            (old, 1, &old.replace("a()", "h()"), Some(("h", 1, 4))),
+            // Three of its lines are left, below other ones and with a new one between them.
+            (
+                old,
+                1,
+                "use i;\n\nfn h() {\n    b();\n    i();\n    c();\n}\n",
+                Some(("h", 3, 7)),
+            ),
+            // Half of its lines are left, one of three, and none of one.
+            (old, 1, "fn h() {\n    i();\n    c();\n}\n", None),
+            (
+                old,
+                8,
+                &old.replace("f()", "h()").replace("g()", "i()"),
+                None,
+            ),
+            (old, 6, &old.replace("d()", "h()"), None),
+        ]);
+    }
+
+    /// Two functions of the same name, in the lines 2 to 4 and, together, 8 to 10.
+    const IN_A: &str = "impl A {\n    fn new() {\n        a()\n    }\n}\n\n";
+    const IN_B: &str = "impl B {\n    fn new() {\n        b()\n    }\n}\n";
+
+    /// The same with nothing around them that tells them apart.
+    const BARE_A: &str = "fn new() {\n    a()\n}\n\n";
+    const BARE_B: &str = "fn new() {\n    b()\n}\n";
+
+    #[test]
+    fn knows_two_functions_of_the_same_name_by_their_lines() {
+        let both = &format!("{IN_A}{IN_B}");
+        let changed = &both.replace("a()", "c()");
+        let with_third = &format!("{}{both}", IN_A.replace(['A', 'a'], "c"));
+        let short = "fn new() { 1 }\n\nfn new() { 2 }\n";
+        let bare = &format!("{BARE_A}{BARE_B}");
+        let bare_with_third = &format!("{}{bare}", BARE_A.replace('a', "c"));
+        let split = &format!("fn new() {{\n    c()\n}}\nfn c() {{\n    a()\n}}\n\n{BARE_B}");
+        check_steps(&[
+            (both, 2, both, Some(("new", 2, 4))),
+            (both, 8, both, Some(("new", 8, 10))),
+            (both, 2, changed, Some(("new", 2, 4))),
+            (both, 8, changed, Some(("new", 8, 10))),
+            // Changed on the only line, to what the other one is.
+            (short, 1, &short.replace('1', "2"), Some(("new", 1, 1))),
+            // A third one above them, and a second one above the only one.
+            (both, 2, with_third, Some(("new", 8, 10))),
+            (both, 8, with_third, Some(("new", 14, 16))),
+            (IN_B, 2, both, Some(("new", 8, 10))),
+            (bare, 1, bare_with_third, Some(("new", 5, 7))),
+            (bare, 5, bare_with_third, Some(("new", 9, 11))),
+            // Its lines are in another one now.
+            (bare, 1, split, Some(("new", 1, 3))),
+        ]);
+    }
+
+    #[test]
+    fn knows_when_a_function_is_gone() {
+        let (a, b, c) = (
+            "fn a() {\n    x();\n    y();\n    z();\n}\n\n",
+            "fn b() {\n    w();\n}\n\n",
+            "fn c() {\n    x();\n    y();\n    z();\n}\n",
+        );
+        let all = &format!("{a}{b}{c}");
+        check_steps(&[
+            (all, 7, &format!("{a}{c}"), None),
+            (all, 11, &format!("{a}{b}"), None),
+            (all, 7, "", None),
+            // Another one with nearly the same lines has changed too, or has moved to its place.
+            (all, 1, &format!("{b}{c}").replace("y()", "v()"), None),
+            (all, 1, &c.replace("y()", "v()"), None),
+            (all, 1, &format!("{c}\n{b}"), None),
+        ]);
+    }
+
+    #[test]
+    fn knows_which_of_two_functions_of_the_same_name_is_gone() {
+        let both = &format!("{IN_A}{IN_B}");
+        let bare = &format!("{BARE_A}{BARE_B}");
+        check_steps(&[
+            (both, 2, IN_B, None),
+            (both, 8, IN_B, Some(("new", 2, 4))),
+            (both, 2, IN_A, Some(("new", 2, 4))),
+            (both, 8, IN_A, None),
+            (bare, 1, BARE_B, None),
+            (bare, 5, BARE_B, Some(("new", 1, 3))),
+            (bare, 1, BARE_A, Some(("new", 1, 3))),
+            (bare, 5, BARE_A, None),
+        ]);
     }
 }
