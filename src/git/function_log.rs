@@ -66,6 +66,7 @@ pub(super) fn read(
         name_line: 0,
         own_lines: None,
         is_inside: true,
+        has_kept_name: true,
     };
     let past = Past {
         repository,
@@ -120,6 +121,12 @@ impl Version {
     /// Whether the diff has anything to show if it is cut to these lines.
     fn changes(&self, lines: &Lines) -> bool {
         !patch::cut(self.patch.clone(), lines).hunks.is_empty()
+    }
+
+    /// Whether the line with this number was there before the commit.
+    fn has_kept(&self, line: u32) -> bool {
+        let mut lines = self.patch.hunks.iter().flat_map(|hunk| &hunk.lines);
+        lines.any(|other| other.kind == LineKind::Context && other.new == line)
     }
 
     /// Whether the first and the last line were there before, and every line that is gone was deeper
@@ -224,6 +231,9 @@ struct Form {
     own_lines: Option<Lines>,
     /// As [`Version::is_inside`], for all commits between this one and the older one that gets it.
     is_inside: bool,
+    /// The line that names the function was there before this commit. Another function can have the same
+    /// one, so the same words in an older version are not enough.
+    has_kept_name: bool,
 }
 
 /// By the commit.
@@ -278,6 +288,7 @@ impl Past<'_> {
         Form {
             at: version.at.clone(),
             is_inside: version.is_inside(indent(&text.lines[name_line])),
+            has_kept_name: version.has_kept(text.start + name_line as u32),
             own_lines: own_lines.filter(|lines| *lines != all),
             text,
             name_line,
@@ -290,13 +301,14 @@ impl Past<'_> {
         let Some(text) = &version.text else {
             return Ok(later.first().map(|form| Form {
                 is_inside: false,
+                has_kept_name: false,
                 ..form.clone()
             }));
         };
         for later in later {
             let line = &later.text.lines[later.name_line];
             let form = match (text.only(line), later.text.only(line)) {
-                (Some(name_line), Some(_)) => {
+                (Some(name_line), Some(_)) if later.has_kept_name => {
                     Some(self.form(version, text.clone(), name_line, later))
                 }
                 _ => self.form_before(later, version, text)?,
@@ -318,14 +330,24 @@ impl Past<'_> {
     ) -> Result<Option<Form>, GitError> {
         let (old, new) = both(|| self.content(&version.at), || self.content(&later.at));
         let (old, new) = (old?, new?);
-        let new_functions = self.functions(&later.text);
+        let mut new_functions = self.functions(&later.text);
         let name_line = later.text.start + later.name_line as u32;
         let is_later = |function: &&Function| *function.lines.start() == name_line;
-        let Some(later_function) = new_functions.iter().find(is_later) else {
+        let Some(later_function) = new_functions.iter().find(is_later).cloned() else {
             return Ok(None);
         };
-        let text = self.with_name_line(text, &old, later.text.named(later_function));
+        let named = later.text.named(&later_function);
+        let text = self.with_name_line(text, &old, named);
         let old_functions = self.functions(&text);
+        // One of the same name can have more of the old lines. Then the later one is another function.
+        for namesake in self.namesakes_near(&text, &old, &new, named) {
+            if new_functions
+                .iter()
+                .all(|known| known.lines.start() != namesake.lines.start())
+            {
+                new_functions.push(namesake);
+            }
+        }
 
         let old = functions::Version {
             content: &old,
@@ -364,14 +386,30 @@ impl Past<'_> {
         let content = String::from_utf8_lossy(content);
         let lines: Vec<&str> = content.lines().collect();
         let first = text.start as usize - 1;
-        let Some(above) = self.surroundings.start_above(&lines, first, named) else {
+        let above = self.surroundings.namesakes(&lines, 0..first, named).next();
+        let Some(above) = above.filter(|above| above.lines.contains(&text.start)) else {
             return text.clone();
         };
-        let above_it = lines[above..first].iter().map(|line| (*line).to_owned());
+        let start = *above.lines.start();
+        let above_it = &lines[start as usize - 1..first];
+        let above_it = above_it.iter().map(|line| (*line).to_owned());
         Text {
-            start: above as u32 + 1,
+            start,
             lines: above_it.chain(text.lines.iter().cloned()).collect(),
         }
+    }
+
+    /// The functions of the `new` file with this name, in the lines that are there for the `text` of the
+    /// `old` one.
+    fn namesakes_near(&self, text: &Text, old: &[u8], new: &[u8], named: Named) -> Vec<Function> {
+        let end = text.start + text.lines.len() as u32 - 1;
+        let Some(place) = functions::follow_lines(&(text.start..=end), old, new) else {
+            return Vec::new();
+        };
+        let new = String::from_utf8_lossy(new);
+        let lines: Vec<&str> = new.lines().collect();
+        let place = *place.start() as usize - 1..*place.end() as usize;
+        self.surroundings.namesakes(&lines, place, named).collect()
     }
 
     /// The functions among some lines of an older version of the file.

@@ -2202,6 +2202,59 @@ fn a_function_that_was_split_off_begins_there() {
     assert_eq!(subjects_after("garden.rs", &versions, "prepare"), ["split"]);
 }
 
+/// The commits of each function of a Python file after it had these versions, in the order of the file.
+fn histories_after(versions: &[(&str, String)]) -> Vec<String> {
+    let fixture = Fixture::new();
+    for (subject, content) in versions {
+        fixture.write("garden.py", content);
+        fixture.commit(subject);
+    }
+    let repository = fixture.open();
+    let history = |seen| {
+        let detail = function_again(&repository, "garden.py", &seen).unwrap();
+        function_subjects(&detail).join(", ")
+    };
+    let functions = functions(&repository, "garden.py").into_iter();
+    functions.map(history).collect()
+}
+
+/// For git the end of the first one has become that of the second, which has the same name and the same
+/// first line. But the first one is still there, and has more of its lines.
+#[test]
+fn a_function_below_another_one_of_its_name_begins_with_the_commit_that_added_it() {
+    let basic = |last: &str| {
+        format!(
+            "class Basic:\n    def call(self, r):\n        one(r)\n        two(r)\n        {last}\n"
+        )
+    };
+    let proxy = |first: &str| {
+        format!("\nclass Proxy:\n    def call(self, r):\n        {first}\n        return r\n")
+    };
+    assert_eq!(
+        histories_after(&[
+            ("始まり", basic("return r")),
+            ("add", basic("return 1") + &proxy("r.proxy()")),
+            ("change", basic("return 1") + &proxy("r.proxied()")),
+        ]),
+        ["add, 始まり", "change, add"]
+    );
+}
+
+/// The declarations have its name and stand where its first line was, but it has the lines.
+#[test]
+fn a_function_with_new_declarations_above_it_keeps_its_history() {
+    let body = "        one()\n        two()\n        return 1\n";
+    let declarations =
+        "    def get(self, size: int) -> int: ...\n    def get(self, size: str) -> str: ...\n";
+    let old = format!("class Garden:\n    def get(self, size=1):\n{body}");
+    let new =
+        format!("class Garden:\n{declarations}    def get(self, size: int = 1) -> int:\n{body}");
+    assert_eq!(
+        histories_after(&[("始まり", old), ("types", new)]),
+        ["types", "types", "types, 始まり"]
+    );
+}
+
 /// The last commit indents the whole file anew, and from there on git follows all of it. Every function
 /// has the same first line.
 #[test]

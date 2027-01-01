@@ -349,17 +349,20 @@ the same two series had medians of 93 and 96 ms.
 Measured on 2027-01-01 on an Apple M2 with git 2.56.1, in two repositories made for it with `git
 fast-import`. Both have 5,166 commits, 83 of them merges, and two Rust files with 502 and 100 commits.
 `cargo bench --bench latency -- <path> <file> <function>`, 20 runs, 120 columns and 40 rows, load average 5
-to 8, from the key to the frame that has the answer, median and max:
+to 10, from the key to the frame that has the answer, median and max:
 
 | | 2,400 files, 1,000 lines | 2,400 files, 8,000 lines | 20,000 files, 1,000 lines | 20,000 files, 8,000 lines |
 |---|---|---|---|---|
-| `→` on the file, to its commits | 90 and 102 ms | 81 and 135 ms | 111 and 140 ms | 91 and 95 ms |
-| the same key, to its functions | 142 and 155 ms | 653 and 724 ms | 147 and 176 ms | 655 and 1,070 ms |
-| `↓` between the two | 0.2 and 0.2 ms | 0.2 and 0.2 ms | 0.2 and 0.5 ms | 0.1 and 0.2 ms |
-| `→` on a function, to its commits | 111 and 165 ms | 115 and 160 ms | 114 and 130 ms | 115 and 130 ms |
-| `→` on its newest commit | 25 and 33 ms | 77 and 83 ms | 26 and 33 ms | 98 and 109 ms |
+| `→` on the file, to its commits | 93 and 131 ms | 83 and 92 ms | 107 and 286 ms | 84 and 95 ms |
+| the same key, to its functions | 144 and 212 ms | 638 and 661 ms | 146 and 337 ms | 640 and 669 ms |
+| `↓` between the two | 0.1 and 0.2 ms | 0.2 and 0.2 ms | 0.1 and 0.3 ms | 0.1 and 0.2 ms |
+| `→` on a function, to its commits | 110 and 142 ms | 108 and 115 ms | 113 and 152 ms | 113 and 122 ms |
+| `→` on its newest commit | 26 and 27 ms | 75 and 80 ms | 26 and 33 ms | 96 and 104 ms |
 
-So the functions came 37 to 52 ms after the commits in a file of 1,000 lines, and 564 to 572 ms after them in
+Only the 286 ms are above the 200 that the commits of a file may take. In 40 more runs of that column the
+longest took 120.
+
+So the functions came 39 to 51 ms after the commits in a file of 1,000 lines, and 555 to 556 ms after them in
 one of 8,000. That is the time of the search for functions: without the screen, the answer alone took 584 ms
 for the 8,000 lines the first time, and 13 ms when the version was known. The search runs on one core. The
 language matters. On public sources 8,000 lines took 0.34 s in Go, 0.43 in Rust, 0.49 in Python, 0.86 in C++
@@ -368,10 +371,10 @@ and 1.9 in TypeScript (median of 5 runs).
 The page of a function is the time of `git log -L`, which walks all commits. Alone it took 108 ms, at most 117
 (100 runs). It runs twice at the same time, once for the list and once for the patches, and the patches add 5
 ms. A function that was written in the middle of 8,000 lines and then got two other first lines and another
-name took 129 ms, at most 157 (21 runs, answer alone). Where the first line of a function is not unique among
+name took 131 ms, at most 219 (21 runs, answer alone). Where the first line of a function is not unique among
 the lines that git follows, or lost, each commit takes 14 ms more. In a repository of 6,500 commits that made
-1 of 64 functions slower than 200 ms, with three of the same name one below the other: 381 ms, at most 401 (21
-runs, answer alone). A merge that git has no patch for took 35 ms, at most 120 (11 runs, answer alone).
+2 of 64 functions slower than 200 ms. The slowest has two others of its name right above it: 414 ms, at most
+460 (21 runs, answer alone). A merge that git has no patch for took 35 ms, at most 120 (11 runs, answer alone).
 
 ### How well they are found
 
@@ -406,16 +409,17 @@ not listed either. Without indentation, as in some generated files, a function e
   three repositories this was so for 89 of 1,021 functions.
 - hiroen ends the history with the commit that added the function, on each branch on its own. It goes from
   child to parent among the commits that git lists (`--parents`), and looks for the function in the lines that
-  git follows there. If its first line is there, that is it. If not, it is the function that an open page
-  would follow to the later one, by the rule below, with another first line or another name. If there is none,
-  the child has added it. If that one is still there under its own name, the later one was split off from it
-  and is new as well.
+  git follows there. If the child kept the first line, that is it. If not, it is the function that an open
+  page would follow to the later one, by the rule below, with another first line or another name. If there is
+  none, the child has added it. If that one is still there under its own name, the later one was split off
+  from it and is new as well. Of several with one name, the old one goes on in the one that has most of its
+  lines.
 - Only those few lines are searched, read as if they stood where the function is now, or else a method would
   not be found as one. A search through each old version would take 0.06 s for every 1,000 lines. Where the
   first line has changed, both versions of the file are also compared line by line, which takes about 14 ms.
 - git can lose the first lines of a function in a commit that rewrote them. Then hiroen looks for the one with
   the name above the lines that git follows.
-- This was checked against a slow way that searches every version as a whole, with 678 functions of four
+- This was checked against a slow way that searches every version as a whole, with 680 functions of four
   repositories. Where the two differed and the code was read, the quick way was right.
 - After a commit that changed a function together with its neighbors, such as a new indentation of the whole
   file, git follows all of them. hiroen finds the function among them, leaves out the commits that changed only
@@ -424,9 +428,9 @@ not listed either. Without indentation, as in some generated files, a function e
 - These cases remain:
   - The history ends where the function was moved from another place or another file, and where one commit
     renamed it and rewrote half of it or more.
-  - If a function was written in the place of another one with the same first line, its history goes on with
-    that of the other one. Nothing tells the two apart.
-  - Where git has lost lines of a function, older diffs show only a part of it. That was so for 41 of 1,364
+  - If git takes the first line of a new function for that of another one with the same words, the history
+    goes on with that of the other one.
+  - Where git has lost lines of a function, older diffs show only a part of it. That was so for 41 of 1,369
     diffs. Commits that changed only the lost lines are missing.
   - If the patch of the first commit alone is longer than 8 MiB, the list is that of git.
 - One commit opens as the patch that `git log -L` has for it: the whole function, with what changed. In a

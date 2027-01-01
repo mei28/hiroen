@@ -154,22 +154,40 @@ impl Surroundings {
         text.lines().any(|line| self.names(line, named))
     }
 
-    /// The index of the line that names the same function, if this one starts above the line `inside` and
-    /// goes on there.
-    pub fn start_above(&self, lines: &[&str], inside: usize, named: Named) -> Option<usize> {
-        let mut above = lines[..inside].iter();
-        let first = above.rposition(|line| self.names(line, named))?;
+    /// The functions of a file that have the same name and start in one of the lines `within`, the last
+    /// one first. The next one is only read when it is asked for.
+    pub fn namesakes<'a>(
+        &'a self,
+        file: &'a [&str],
+        within: Range<usize>,
+        named: Named<'a>,
+    ) -> impl Iterator<Item = Function> + 'a {
+        let lines = within
+            .rev()
+            .filter(move |&line| self.names(file[line], named));
+        lines.map(move |first| Function {
+            name: named.name.to_owned(),
+            lines: number(first)..=number(self.last_line(file, first)),
+        })
+    }
+
+    /// Of the function that starts in the line `first`.
+    fn last_line(&self, file: &[&str], first: usize) -> usize {
         let mut reader = self.0.clone();
-        let indent = reader.read(lines[first]).indent;
-        let goes_on = lines[first + 1..=inside].iter().all(|line| {
+        let mut lines = vec![reader.read(file[first])];
+        for line in &file[first + 1..] {
             let line = reader.read(line);
-            match line.role {
-                Role::Blank | Role::Continued | Role::Aside => true,
-                Role::Inner => line.indent >= indent,
-                Role::End | Role::Other => line.indent > indent,
+            let is_outside = match line.role {
+                Role::Blank | Role::Continued | Role::Aside => false,
+                Role::Inner => line.indent < lines[0].indent,
+                Role::End | Role::Other => line.indent <= lines[0].indent,
+            };
+            lines.push(line);
+            if is_outside {
+                break;
             }
-        });
-        goes_on.then_some(first)
+        }
+        first + last_line(&lines, 0)
     }
 
     /// Reads only a line that starts with the same words, because a search through all lines can take
