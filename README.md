@@ -407,6 +407,8 @@ The film at the top was recorded in a theme with few colors. This is the first s
   with the same words, its history goes on with that of the other one.
 - git can lose the first or the last lines of a function in a commit that rewrote them. Older diffs then show only
   a part of the function.
+- A merge that changed only a neighbor of a function can be in its history. Its diff then says `No differences`. The
+  commit that added the function can show removed lines of what stood in its place, such as another function.
 - A repository that is only found through `GIT_DIR` does not open. hiroen drops the inherited `GIT_`
   variables that could redirect git or make it write a trace.
 - A repository whose `core.worktree` names a folder below the one that holds `.git` shows git's error.

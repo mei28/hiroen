@@ -432,6 +432,10 @@ not listed either. Without indentation, as in some generated files, a function e
     goes on with that of the other one.
   - Where git has lost lines of a function, older diffs show only a part of it. That was so for 41 of 1,369
     diffs. Commits that changed only the lost lines are missing.
+  - A merge that changed only a neighbor can be in the list, and its diff says `No differences`. git has no
+    patch for a merge here, so the list cannot know it.
+  - The commit that added a function can show removed lines of what stood in its place, such as another
+    function. They are a part of what the commit did there.
   - If the patch of the first commit alone is longer than 8 MiB, the list is that of git.
 - One commit opens as the patch that `git log -L` has for it: the whole function, with what changed. In a
   long function the first change can be below the screen. On a screen of 24 lines that was so for 76 of
