@@ -416,6 +416,27 @@ fn the_first_screen_lists_as_many_commits_as_the_file_says() {
     }
 }
 
+#[test]
+fn the_page_of_a_file_with_functions_lists_as_many_commits_as_the_file_says() {
+    let repository = Fixture::new();
+    for number in 10..=19 {
+        let source = format!("fn step() {{\n    go({number});\n}}\n");
+        repository.write("steps.rs", source);
+        repository.commit(&format!("feat: step {number}"));
+    }
+    let settings = Settings::new("[overview]\ncommits = 3\n");
+    let mut terminal = settings.open(&repository.root());
+    terminal.wait_for("WORKTREES");
+    terminal.press("/steps.rs");
+    terminal.wait_for("FILES 1");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("FUNCTIONS 1");
+    let page = terminal.text();
+    assert!(page.contains("all 10 commits ›"), "{page}");
+    assert!(page.contains("step 17"), "{page}");
+    assert!(!page.contains("step 16"), "{page}");
+}
+
 /// A second hiroen has the standard interval and tells when that is over. How long it takes
 /// depends on the machine, because hiroen waits longer after a refresh that cost more.
 #[test]

@@ -1,12 +1,13 @@
 //! Syntax highlighting of a patch.
 
-use std::{ffi::OsStr, mem, ops::Range, path::Path, sync::LazyLock};
+use std::{mem, ops::Range, sync::LazyLock};
 
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference};
 
 use crate::{
     model::{LineKind, Patch, RepoPath, Syntax, SyntaxSpans},
     patch::MAX_STYLED_CHARS,
+    syntax::{self, SYNTAXES},
 };
 
 /// About one screen, so that the visible part gets its colors first.
@@ -14,18 +15,6 @@ const FIRST_BATCH: usize = 60;
 /// The work can only stop between two batches. 200 lines of TypeScript, the slowest language
 /// here, take about 0.1 s.
 const LATER_BATCHES: usize = 200;
-
-/// File names and extensions that the syntax set does not know, with one it does.
-const ALIASES: [(&str, &str); 6] = [
-    ("cjs", "js"),
-    ("flake.lock", "json"),
-    ("jsonc", "json"),
-    ("jsx", "tsx"),
-    ("mjs", "js"),
-    ("plist", "xml"),
-];
-
-static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
 /// What the scopes of the syntax definitions mean. The first entry that a scope starts with
 /// counts. None makes the text plain although it lies inside something colored.
@@ -101,19 +90,11 @@ pub fn highlight(
     }
 }
 
+/// The first line of the patch counts only if it is that of the file.
 fn syntax_of(path: &RepoPath, patch: &Patch) -> Option<&'static SyntaxReference> {
-    let named = |name: Option<&OsStr>| {
-        let name = name?.to_str()?;
-        let alias = ALIASES.iter().find(|(unknown, _)| *unknown == name);
-        SYNTAXES.find_syntax_by_extension(alias.map_or(name, |(_, known)| known))
-    };
-    let path = Path::new(path.as_os_str());
-    named(path.file_name())
-        .or_else(|| named(path.extension()))
-        .or_else(|| {
-            let start = patch.hunks.first().filter(|hunk| hunk.new_start == 1)?;
-            SYNTAXES.find_syntax_by_first_line(&start.lines.first()?.text)
-        })
+    let start = patch.hunks.first().filter(|hunk| hunk.new_start == 1);
+    let line = start.and_then(|hunk| hunk.lines.first());
+    syntax::of(path, line.map(|line| line.text.as_str()))
 }
 
 /// The old and the new version of the file. A removed line can open a comment that the new

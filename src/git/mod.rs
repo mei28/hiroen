@@ -6,6 +6,10 @@ pub mod command;
 mod contents;
 mod diff;
 mod file;
+mod file_version;
+mod function_diff;
+mod function_log;
+mod functions;
 mod history;
 mod overview;
 mod parse;
@@ -23,6 +27,7 @@ use std::{
 };
 
 use command::Read;
+use functions::KnownFunctions;
 use parse::Malformed;
 use past::Past;
 use worktrees::DetachedPositions;
@@ -48,6 +53,9 @@ pub enum GitError {
     /// The branch was there when its name was read.
     #[error("branch {0} no longer exists")]
     NoSuchBranch(String),
+    /// The function was there when its page was opened.
+    #[error("function {name} no longer exists in {}", path.display())]
+    NoSuchFunction { name: String, path: RepoPath },
     /// An untracked file, which hiroen reads itself.
     #[error("cannot read {}: {reason}", path.display())]
     Unreadable { path: RepoPath, reason: String },
@@ -66,6 +74,7 @@ pub struct Repository {
     recent_commits: usize,
     past: Mutex<Option<Arc<Past>>>,
     detached: DetachedPositions,
+    functions: KnownFunctions,
 }
 
 impl Repository {
@@ -88,6 +97,7 @@ impl Repository {
             recent_commits: RECENT_COMMITS,
             past: Mutex::default(),
             detached: DetachedPositions::default(),
+            functions: KnownFunctions::default(),
         })
     }
 
@@ -109,13 +119,21 @@ impl Repository {
             Query::Overview => overview::read(self).map(Answer::Overview),
             Query::Contents => contents::read(&self.top_level).map(Answer::Contents),
             Query::History => history::of_head(&self.top_level).map(Answer::History),
-            Query::File { path, committed_as } => {
+            Query::File { path, committed_as } | Query::FileCommits { path, committed_as } => {
                 file::history(&self.top_level, path, committed_as).map(Answer::File)
             }
+            Query::Functions { path, committed_as } => {
+                functions::of_file(self, path, committed_as).map(Answer::Functions)
+            }
+            Query::Function {
+                path,
+                committed_as,
+                seen,
+            } => functions::history(self, path, committed_as, seen).map(Answer::Function),
             Query::Commit(sha) => history::commit(&self.top_level, sha).map(Answer::Commit),
             Query::Branch(name) => history::branch(self, name).map(Answer::Branch),
             Query::Worktree(path) => worktrees::detail(self, path).map(Answer::Worktree),
-            Query::Diff(target) => diff::read(&self.top_level, target).map(Answer::Diff),
+            Query::Diff(target) => diff::read(self, target).map(Answer::Diff),
         }
     }
 

@@ -14,8 +14,8 @@ use crate::{
     git::GitError,
     keys::{Hints, Keys},
     model::{
-        Answer, Contents, DiffRange, Overview, Patch, PatchLine, Query, RepoPath, SyntaxSpans,
-        Timestamp,
+        Answer, Contents, DiffRange, FileCommit, Overview, Patch, PatchLine, Query, RECENT_COMMITS,
+        RepoPath, SyntaxSpans, Timestamp,
     },
     rows::{self, Item, Kind, Open, Row, RowId, Span},
     search::{self, Words},
@@ -61,6 +61,19 @@ pub enum Action {
 /// Names one load, so that a late answer finds its page or nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LoadId(u64);
+
+/// Numbers the loads.
+#[derive(Default)]
+struct Loads {
+    last: u64,
+}
+
+impl Loads {
+    fn next(&mut self) -> LoadId {
+        self.last += 1;
+        LoadId(self.last)
+    }
+}
 
 /// What the outside has to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +123,8 @@ pub struct App {
     hints: Hints,
     /// What the list of keys shows.
     keys: rows::Page,
+    /// How many commits of a file show above its functions.
+    recent_commits: usize,
     body: Rect,
     overview: Page,
     /// What a search on the first screen looks through, from its start until it is cleared. It is
@@ -119,7 +134,7 @@ pub struct App {
     nested: Vec<Page>,
     /// The list of keys while it is open. It lies over the pages, which load and refresh below it.
     help: Option<List>,
-    last_load: u64,
+    loads: Loads,
     refresh: Option<Refresh>,
     /// Asked for while a refresh was running, whose answers may be older than the request.
     refresh_again: bool,
@@ -149,12 +164,13 @@ impl App {
             home,
             hints: keys.hints(),
             keys: rows::keys(&keys.groups()),
+            recent_commits: RECENT_COMMITS,
             body,
             overview: Page::new(Query::Overview, vec![], now),
             everything: None,
             nested: vec![],
             help: None,
-            last_load: 0,
+            loads: Loads::default(),
             refresh: None,
             refresh_again: false,
             error: None,
@@ -167,6 +183,14 @@ impl App {
         Self {
             hints: keys.hints(),
             keys: rows::keys(&keys.groups()),
+            ..self
+        }
+    }
+
+    /// Lists at most this many commits of a file above its functions, as the first screen does.
+    pub fn with_recent_commits(self, recent_commits: usize) -> Self {
+        Self {
+            recent_commits,
             ..self
         }
     }
@@ -275,6 +299,8 @@ impl App {
         let error = self.show(load, answer, now);
 
         let Some(refresh) = &mut self.refresh else {
+            // Only the functions of a file fail without a word on their page.
+            self.error = error.or(self.error.take());
             return vec![];
         };
         refresh.waiting.retain(|waiting| *waiting != load);
@@ -297,9 +323,11 @@ impl App {
     /// Returns the error that the page itself does not show.
     fn show(&mut self, load: LoadId, answer: Result<Answer, GitError>, now: Now) -> Option<Span> {
         let home = self.home.as_deref();
-        let waits = |page: &&mut Page| page.load == Some(load);
+        let waits = |page: &&mut Page| page.waits_for(load);
         if let Some(page) = self.nested.iter_mut().find(waits) {
             let error = page.receive(load, answer, home, now.unix, self.body);
+            let overview = self.overview.overview();
+            page.arrange(overview, self.recent_commits, now.unix, self.body);
             page.narrow(None, self.body);
             return error;
         }
@@ -308,6 +336,11 @@ impl App {
         let error = page.receive(load, answer, home, now.unix, self.body);
         self.gather(now.unix);
         self.overview.narrow(self.everything.as_ref(), self.body);
+        for page in &mut self.nested {
+            let overview = self.overview.overview();
+            page.arrange(overview, self.recent_commits, now.unix, self.body);
+            page.narrow(None, self.body);
+        }
         error
     }
 
@@ -352,11 +385,8 @@ impl App {
         if !self.nested.is_empty() {
             return vec![];
         }
-        let load = self.next_load();
-        let everything = self
-            .everything
-            .insert(Page::new(Query::Contents, vec![], now));
-        vec![everything.ask(load)]
+        let everything = Page::new(Query::Contents, vec![], now);
+        self.everything.insert(everything).ask(&mut self.loads)
     }
 
     fn clear_search(&mut self) {
@@ -382,7 +412,7 @@ impl App {
     /// Whether anything `load` still sends would be shown.
     pub fn wants(&self, load: LoadId) -> bool {
         self.pages().any(|page| {
-            page.load == Some(load) || matches!(&page.state, State::Diff(diff) if diff.load == load)
+            page.waits_for(load) || matches!(&page.state, State::Diff(diff) if diff.load == load)
         })
     }
 
@@ -512,11 +542,10 @@ impl App {
             Some(Open::Page { query, header }) => {
                 // It can be about a row of the page that is left, such as why it does not open.
                 self.toast = None;
-                let load = self.next_load();
                 let mut page = Page::new(query, header, now);
-                let effect = page.ask(load);
+                let effects = page.ask(&mut self.loads);
                 self.nested.push(page);
-                vec![effect]
+                effects
             }
         }
     }
@@ -529,25 +558,18 @@ impl App {
         vec![Effect::Copy(text)]
     }
 
-    fn next_load(&mut self) -> LoadId {
-        self.last_load += 1;
-        LoadId(self.last_load)
-    }
-
     fn start_refresh(&mut self, announce: bool) -> Vec<Effect> {
-        let mut waiting = vec![self.next_load()];
-        let mut effects = vec![self.overview.ask(waiting[0])];
-        let load = self.next_load();
+        let mut effects = self.overview.ask(&mut self.loads);
         let top = self.nested.last_mut().or(self.everything.as_mut());
-        if let Some(top) = top
-            && top.load.is_none()
-            && top.can_change()
-        {
-            waiting.push(load);
-            effects.push(top.ask(load));
+        if let Some(top) = top.filter(|top| top.can_change()) {
+            effects.extend(top.ask(&mut self.loads));
         }
+        let loads = effects.iter().filter_map(|effect| match effect {
+            Effect::Load { load, .. } => Some(*load),
+            Effect::Copy(_) | Effect::Quit => None,
+        });
         self.refresh = Some(Refresh {
-            waiting,
+            waiting: loads.collect(),
             announce,
             error: None,
         });
@@ -563,6 +585,8 @@ struct Page {
     state: State,
     /// The answer it waits for.
     load: Option<LoadId>,
+    /// Only on the page of a file.
+    functions: Option<Functions>,
     /// While the line for it is open.
     search: Option<Search>,
 }
@@ -578,7 +602,57 @@ enum State {
     /// The search needs these two answers together, also when only one of them is new.
     Overview(Overview),
     Contents(Contents),
+    /// The rows of the page come from the overview and the functions as well.
+    File {
+        commits: Vec<FileCommit>,
+        /// What a search looks through. The page itself leaves out the older commits.
+        everything: Vec<Row>,
+    },
     Diff(Diff),
+}
+
+/// The functions of a file. They start together with its commits and come before or after them.
+struct Functions {
+    query: Query,
+    known: rows::Functions,
+    load: Option<LoadId>,
+    /// Why they could not be read, until the footer has it. The page has no place for it.
+    error: Option<Span>,
+}
+
+impl Functions {
+    /// None on every page but that of a file.
+    fn on_the_page_of(query: &Query) -> Option<Self> {
+        let Query::File { path, committed_as } = query else {
+            return None;
+        };
+        Some(Self {
+            query: Query::Functions {
+                path: path.clone(),
+                committed_as: committed_as.clone(),
+            },
+            known: rows::Functions::default(),
+            load: None,
+            error: None,
+        })
+    }
+
+    fn receive(&mut self, answer: Result<Answer, GitError>) {
+        self.load = None;
+        self.error = None;
+        match answer {
+            Ok(Answer::Functions(functions)) => {
+                self.known = rows::Functions::Known(functions);
+            }
+            Ok(answer) => unreachable!("the functions of a file were answered with {answer:?}"),
+            Err(error) => {
+                if let rows::Functions::Unknown = self.known {
+                    self.known = rows::Functions::Failed;
+                }
+                self.error = Some(in_the_footer(&error));
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -593,6 +667,7 @@ struct Search {
 impl Page {
     fn new(query: Query, header: Vec<Span>, now: Now) -> Self {
         Self {
+            functions: Functions::on_the_page_of(&query),
             query,
             header,
             list: List::new(rows::loading()),
@@ -601,6 +676,13 @@ impl Page {
             },
             load: None,
             search: None,
+        }
+    }
+
+    fn overview(&self) -> Option<&Overview> {
+        match &self.state {
+            State::Overview(overview) => Some(overview),
+            _ => None,
         }
     }
 
@@ -637,7 +719,7 @@ impl Page {
             return;
         };
         match &mut search.left {
-            Some(left) => left.replace(rows, height),
+            Some(left) => left.replace_in_place(rows, height),
             None => {
                 let mut left = List::new(rows);
                 left.settle(height);
@@ -657,12 +739,19 @@ impl Page {
         if let Some(page) = pages.find(|page| !page.is_answered()) {
             return Some(page.list.rows.clone());
         }
-        let left = search::narrow(&everything.unwrap_or(self).list.rows, &words);
+        let left = search::narrow(everything.unwrap_or(self).searched(), &words);
         Some(if left.is_empty() {
             rows::no_match()
         } else {
             left
         })
+    }
+
+    fn searched(&self) -> &[Row] {
+        match &self.state {
+            State::File { everything, .. } => everything,
+            _ => &self.list.rows,
+        }
     }
 
     fn start_search(&mut self, body: Rect) {
@@ -680,12 +769,19 @@ impl Page {
         let Some(search) = self.search.take() else {
             return;
         };
+        let before = self.list.index();
         let selected = search.left.and_then(|left| left.selected);
         if let Some(index) = selected.and_then(|id| self.list.same_thing(&id)) {
             self.list.selected = self.list.rows[index].id().cloned();
         }
         self.list.top = self.list.top.saturating_sub(search.scrolled);
-        self.settle(body);
+        let height = self.height(body);
+        if self.list.index() == before && self.list.is_in_sight(height) {
+            // As in `List::replace_in_place`: functions can have arrived below it meanwhile.
+            self.list.scroll_to(self.list.top, height);
+        } else {
+            self.list.settle(height);
+        }
     }
 
     /// Takes what git answered. Returns the error that the page itself does not show.
@@ -697,25 +793,78 @@ impl Page {
         now: Timestamp,
         body: Rect,
     ) -> Option<Span> {
+        if self.load != Some(load)
+            && let Some(functions) = &mut self.functions
+        {
+            functions.receive(answer);
+            return self.take_error_of_functions();
+        }
         self.load = None;
-        let rows = match answer {
-            Ok(answer) => self.take(load, answer, home, now)?,
-            Err(error) => return self.fail(&error),
-        };
-        self.list.replace(rows, self.height(body));
-        None
+        let is_first = !self.is_answered();
+        match answer {
+            Ok(answer) => {
+                if let Some(rows) = self.take(load, answer, home, now) {
+                    let height = self.height(body);
+                    self.list.replace(rows, height);
+                    if is_first && self.is_diff_of_a_function() {
+                        self.list.show_first_change(height);
+                    }
+                }
+                self.take_error_of_functions()
+            }
+            Err(error) => self.fail(&error),
+        }
     }
 
-    fn ask(&mut self, load: LoadId) -> Effect {
-        self.load = Some(load);
-        Effect::Load {
-            load,
-            query: self.query.clone(),
-            shown: match &self.state {
-                State::Diff(diff) => Some(Arc::clone(&diff.patch)),
-                _ => None,
-            },
+    /// Such a diff has the whole function, and in a long one the change can be far below.
+    fn is_diff_of_a_function(&self) -> bool {
+        match &self.query {
+            Query::Diff(target) => matches!(target.range, DiffRange::Function { .. }),
+            _ => false,
         }
+    }
+
+    /// Why there are no functions, once the page has commits. Without them its rows say why, and it is
+    /// most likely the same.
+    fn take_error_of_functions(&mut self) -> Option<Span> {
+        let is_answered = self.is_answered();
+        let functions = self.functions.as_mut().filter(|_| is_answered)?;
+        functions.error.take()
+    }
+
+    /// Asks for what the page shows, except for what is still on its way. Its own query comes last.
+    fn ask(&mut self, loads: &mut Loads) -> Vec<Effect> {
+        let mut effects = vec![];
+        if let Some(functions) = &mut self.functions
+            && functions.load.is_none()
+        {
+            let load = loads.next();
+            functions.load = Some(load);
+            effects.push(Effect::Load {
+                load,
+                query: functions.query.clone(),
+                shown: None,
+            });
+        }
+        if self.load.is_none() {
+            let load = loads.next();
+            self.load = Some(load);
+            effects.push(Effect::Load {
+                load,
+                query: self.query.clone(),
+                shown: match &self.state {
+                    State::Diff(diff) => Some(Arc::clone(&diff.patch)),
+                    _ => None,
+                },
+            });
+        }
+        effects
+    }
+
+    fn waits_for(&self, load: LoadId) -> bool {
+        let functions = self.functions.as_ref();
+        let loads = [self.load, functions.and_then(|functions| functions.load)];
+        loads.contains(&Some(load))
     }
 
     /// Too early to say that it is loading.
@@ -738,13 +887,48 @@ impl Page {
             | Query::Contents
             | Query::History
             | Query::File { .. }
+            | Query::FileCommits { .. }
+            | Query::Functions { .. }
+            | Query::Function { .. }
             | Query::Branch(_)
             | Query::Worktree(_) => true,
             Query::Commit(_) => false,
             Query::Diff(target) => match target.range {
                 DiffRange::Uncommitted { .. } | DiffRange::Untracked { .. } => true,
-                DiffRange::Commit(_) | DiffRange::Between { .. } => false,
+                DiffRange::Commit(_) | DiffRange::Between { .. } | DiffRange::Function { .. } => {
+                    false
+                }
             },
+        }
+    }
+
+    /// Puts the rows of a file together, whenever one of the answers they come from is new.
+    fn arrange(
+        &mut self,
+        overview: Option<&Overview>,
+        recent_commits: usize,
+        now: Timestamp,
+        body: Rect,
+    ) {
+        let height = self.height(body);
+        if let (
+            Query::File { path, committed_as },
+            Some(functions),
+            State::File {
+                commits,
+                everything,
+            },
+        ) = (&self.query, &self.functions, &mut self.state)
+        {
+            let file = rows::File {
+                path,
+                committed_as,
+                commits,
+                functions: &functions.known,
+            };
+            let rows = rows::file(&file, overview, recent_commits, now);
+            *everything = rows.everything;
+            self.list.replace_in_place(rows.shown, height);
         }
     }
 
@@ -771,10 +955,20 @@ impl Page {
                 self.state = State::Contents(contents);
                 return None;
             }
-            (Query::File { .. }, Answer::File(commits)) => rows::Page {
+            (Query::File { .. }, Answer::File(commits)) => {
+                self.state = State::File {
+                    commits,
+                    everything: vec![],
+                };
+                return None;
+            }
+            (Query::FileCommits { .. }, Answer::File(commits)) => rows::Page {
                 header: mem::take(&mut self.header),
-                rows: rows::file(&commits, now),
+                rows: rows::file_commits(&commits, now),
             },
+            (Query::Function { path, .. }, Answer::Function(detail)) => {
+                rows::function(path, &detail, now)
+            }
             (Query::Commit(_), Answer::Commit(detail)) => rows::commit(&detail, now),
             (Query::Branch(_), Answer::Branch(detail)) => rows::branch(&detail, now),
             (Query::Worktree(_), Answer::Worktree(detail)) => rows::worktree(&detail, home, now),
@@ -811,8 +1005,7 @@ impl Page {
     /// Shows the error as rows, or returns it when there are rows of an earlier answer to keep.
     fn fail(&mut self, error: &GitError) -> Option<Span> {
         if self.is_answered() {
-            let error = text::one_line(&error.to_string());
-            return Some(Span::new(Role::Error, error));
+            return Some(in_the_footer(error));
         }
         self.state = State::Failed;
         self.list = List::new(rows::failure(error));
@@ -907,8 +1100,11 @@ impl List {
         let Some(mut index) = self.index() else {
             return self.scroll_to(self.top + count, height);
         };
-        // The selection can be below the screen after `up` has scrolled past the first item.
-        let unseen = (index + 1 + margin(height)).saturating_sub(self.top + height);
+        // The first item can be below the screen after `up` has scrolled past it.
+        let unseen = match self.item_before(index) {
+            None => (index + 1 + margin(height)).saturating_sub(self.top + height),
+            Some(_) => 0,
+        };
         let scrolled = unseen.min(count);
         self.scroll_to(self.top + scrolled, height);
         for _ in scrolled..count {
@@ -1013,6 +1209,32 @@ impl List {
         self.settle(height);
     }
 
+    /// As `replace`, but a row that is new below the selected one is not brought into sight, because that
+    /// would move all others.
+    fn replace_in_place(&mut self, rows: Vec<Row>, height: usize) {
+        let (before, top) = (self.index(), self.top);
+        self.replace(rows, height);
+        if before.is_some() && self.index() == before {
+            self.scroll_to(top, height);
+        }
+    }
+
+    /// Selects the first added or removed line and shows what comes below it, unless that line is on the
+    /// screen already.
+    fn show_first_change(&mut self, height: usize) {
+        let change = self.rows.iter().position(|row| row.tint.is_some());
+        if let Some(change) = change.filter(|change| *change >= self.top + height) {
+            self.scroll_to(change.saturating_sub(LINES_ABOVE_CHANGE), height);
+            self.select(change, height);
+        }
+    }
+
+    /// Whether the selected row is on the screen.
+    fn is_in_sight(&self, height: usize) -> bool {
+        let screen = self.top..self.top + height;
+        self.index().is_some_and(|index| screen.contains(&index))
+    }
+
     fn scroll_to(&mut self, top: usize, height: usize) {
         self.top = top.min(self.rows.len().saturating_sub(height));
     }
@@ -1035,9 +1257,16 @@ impl List {
     }
 }
 
+fn in_the_footer(error: &GitError) -> Span {
+    Span::new(Role::Error, text::one_line(&error.to_string()))
+}
+
 fn is_item(row: &Row) -> bool {
     row.item().is_some()
 }
+
+/// Where the diff of a function opens further down. Every other diff has as many around a change.
+const LINES_ABOVE_CHANGE: usize = 3;
 
 /// The rows to keep in sight beyond the selection. A screen of one or two rows has no room.
 fn margin(height: usize) -> usize {

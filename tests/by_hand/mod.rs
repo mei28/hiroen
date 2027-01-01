@@ -252,6 +252,42 @@ pub fn file_history() -> Vec<FileCommit> {
     ]
 }
 
+pub fn function(name: &str, first: u32, last: u32) -> Function {
+    Function {
+        name: name.into(),
+        lines: first..=last,
+    }
+}
+
+/// A function that three commits changed. git lists another one between the last two, and follows more
+/// lines than those of the function before that.
+pub fn function_detail() -> FunctionDetail {
+    let changed = |nth, commit| FunctionCommit {
+        commit,
+        nth,
+        own_lines: (nth == 3).then_some(30..=52),
+    };
+    FunctionDetail {
+        tip: sha("c710ad5"),
+        path: RepoPath::new(".config/rex/float.lua"),
+        function: function("toggle", 35, 60),
+        commits: vec![
+            changed(
+                0,
+                commit("5183bda", 2 * HOUR, "feat(rex): float over the window"),
+            ),
+            changed(
+                1,
+                commit("7f9ccd2", 3 * HOUR, "refactor(rex): move the float toggle"),
+            ),
+            changed(
+                3,
+                commit("1d0cf2a", 30 * DAY, "feat(rex): toggle one window"),
+            ),
+        ],
+    }
+}
+
 pub fn patch() -> Patch {
     let mut removed = line(LineKind::Removed, 10, 10, "    let width = 80;");
     removed.emphasis.push(16..18);
@@ -316,7 +352,7 @@ pub fn patch_between() -> Patch {
     }
 }
 
-/// What git would answer. A test changes `overview`, `patch` or `failure` and refreshes.
+/// What git would answer. A test changes one of the fields and refreshes.
 #[derive(Clone)]
 pub struct World {
     /// Its name in the header.
@@ -327,6 +363,10 @@ pub struct World {
     pub older: Vec<Commit>,
     /// The commits of every file.
     pub file_history: Vec<FileCommit>,
+    /// The functions of every file.
+    pub functions: Result<Vec<SeenFunction>, GitError>,
+    /// What every function has become, and its commits.
+    pub function: Result<FunctionDetail, GitError>,
     /// The changes of every worktree but the current one.
     pub elsewhere: Vec<ChangedFile>,
     /// Of every worktree.
@@ -348,6 +388,8 @@ impl World {
             tracked: tracked(),
             older: older(),
             file_history: file_history(),
+            functions: Ok(vec![]),
+            function: Ok(function_detail()),
             elsewhere: vec![file("src/tea.rs", ChangeKind::Modified, 1, 0)],
             lineage: lineage(),
             patch: patch(),
@@ -376,7 +418,11 @@ impl World {
                     .map(|n| commit(&format!("{n:07}"), n * DAY, &format!("commit number {n}")))
                     .collect(),
             ),
-            Query::File { .. } => Answer::File(self.file_history.clone()),
+            Query::File { .. } | Query::FileCommits { .. } => {
+                Answer::File(self.file_history.clone())
+            }
+            Query::Functions { .. } => Answer::Functions(self.functions.clone()?),
+            Query::Function { .. } => Answer::Function(self.function.clone()?),
             Query::Commit(sha) => {
                 let mut commits = self.overview.recent.iter().chain(&self.older);
                 let found = commits.find(|commit| commit.sha == *sha).cloned();

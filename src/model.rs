@@ -2,7 +2,7 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    ops::Range,
+    ops::{Range, RangeInclusive},
     path::PathBuf,
 };
 
@@ -121,6 +121,45 @@ pub struct FileCommit {
     pub path: RepoPath,
     /// Where this commit renamed it from.
     pub old_path: Option<RepoPath>,
+}
+
+/// A function in the text of a file.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Function {
+    pub name: String,
+    /// From the line of its name to its last one, counted from 1.
+    pub lines: RangeInclusive<u32>,
+}
+
+/// A function by the version of the file it was seen in. Other versions can have it on other lines,
+/// or have another function of the same name.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SeenFunction {
+    /// What git calls the content of the file.
+    pub version: Sha,
+    pub function: Function,
+}
+
+/// A function as the last commit has it, and what led to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionDetail {
+    pub tip: Sha,
+    /// The name of the file in `tip`.
+    pub path: RepoPath,
+    pub function: Function,
+    /// From the commit that added it to the last one that changed it, newest first.
+    pub commits: Vec<FunctionCommit>,
+}
+
+/// A commit that changed a function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionCommit {
+    pub commit: Commit,
+    /// Its place among the commits that git lists for the lines, from 0. Some of those are about what
+    /// was there before the function.
+    pub nth: usize,
+    /// The lines of the function after this commit, if git follows others with them.
+    pub own_lines: Option<RangeInclusive<u32>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,6 +323,16 @@ pub enum DiffRange {
         old: Sha,
         new: Sha,
     },
+    /// What `commit` did to one function. The path of the target and `lines` are those of `tip`.
+    Function {
+        tip: Sha,
+        lines: RangeInclusive<u32>,
+        commit: Sha,
+        /// As in [`FunctionCommit`].
+        nth: usize,
+        /// As in [`FunctionCommit`].
+        own_lines: Option<RangeInclusive<u32>>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -306,6 +355,22 @@ pub enum Query {
         /// Its name in the last commit. Another one than `path` while a rename is not committed.
         committed_as: RepoPath,
     },
+    /// The same commits, for a page that has nothing else.
+    FileCommits {
+        path: RepoPath,
+        committed_as: RepoPath,
+    },
+    /// The functions of one file in the last commit.
+    Functions {
+        path: RepoPath,
+        committed_as: RepoPath,
+    },
+    /// The commits of the current HEAD that changed one function.
+    Function {
+        path: RepoPath,
+        committed_as: RepoPath,
+        seen: SeenFunction,
+    },
     Commit(Sha),
     /// A local branch, by name.
     Branch(String),
@@ -319,7 +384,11 @@ pub enum Answer {
     Overview(Overview),
     Contents(Contents),
     History(Vec<Commit>),
+    /// To both questions about the commits of a file.
     File(Vec<FileCommit>),
+    /// In the order of the file. Empty if hiroen finds none, or if the last commit has no such file.
+    Functions(Vec<SeenFunction>),
+    Function(FunctionDetail),
     Commit(CommitDetail),
     Branch(BranchDetail),
     Worktree(WorktreeDetail),

@@ -5,6 +5,7 @@ mod support;
 use std::{
     ffi::OsString,
     fs,
+    ops::RangeInclusive,
     os::unix::{ffi::OsStringExt, fs::symlink},
     path::{Path, PathBuf},
 };
@@ -13,9 +14,9 @@ use hiroen::{
     git::{GitError, Repository},
     model::{
         Answer, Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail,
-        Contents, DiffRange, DiffTarget, Divergence, FileCommit, Head, LineKind, Lineage, Overview,
-        Patch, Query, RECENT_COMMITS, RefLabel, RepoPath, Sha, SinceBase, Standing, Worktree,
-        WorktreeDetail, WorktreeState,
+        Contents, DiffRange, DiffTarget, Divergence, FileCommit, Function, FunctionCommit,
+        FunctionDetail, Head, LineKind, Lineage, Overview, Patch, Query, RECENT_COMMITS, RefLabel,
+        RepoPath, SeenFunction, Sha, SinceBase, Standing, Worktree, WorktreeDetail, WorktreeState,
     },
 };
 use support::{
@@ -794,6 +795,15 @@ fn does_not_list_a_bare_repository_as_a_worktree() {
     assert!(worktrees[0].current);
 }
 
+/// Takes an object away from git and returns where it was and where it is now.
+fn hide_object(fixture: &Fixture, object: &Sha) -> (PathBuf, PathBuf) {
+    let (directory, file) = object.as_str().split_at(2);
+    let place = Path::new(".git/objects").join(directory).join(file);
+    let (place, aside) = (fixture.root().join(place), fixture.outside().join("aside"));
+    fs::rename(&place, &aside).unwrap();
+    (place, aside)
+}
+
 #[test]
 fn reads_the_history_again_only_after_a_ref_has_moved() {
     let fixture = Fixture::new();
@@ -804,14 +814,7 @@ fn reads_the_history_again_only_after_a_ref_has_moved() {
     let before = overview(&repository);
 
     // Without its first commit, git cannot walk the history to the end.
-    let (directory, file) = first.as_str().split_at(2);
-    let object = fixture
-        .root()
-        .join(".git/objects")
-        .join(directory)
-        .join(file);
-    let aside = fixture.outside().join("aside");
-    fs::rename(&object, &aside).unwrap();
+    let (place, aside) = hide_object(&fixture, &first);
     let log = fixture.git_in(&fixture.root(), &["log"]);
     assert!(!log.status.success(), "the walk must be impossible");
 
@@ -826,7 +829,7 @@ fn reads_the_history_again_only_after_a_ref_has_moved() {
         panic!("the history was not read after a commit");
     };
 
-    fs::rename(&aside, &object).unwrap();
+    fs::rename(&aside, &place).unwrap();
     let after = overview(&repository);
     assert_eq!(after.commit_total, 4);
     assert_eq!(after.recent[0].subject, "four");
@@ -879,9 +882,10 @@ fn lists_the_whole_history_of_head() {
 }
 
 /// Adds a file whose name is not UTF-8 to the index alone, because macOS refuses it on disk.
-fn track_a_name_that_is_not_utf8(fixture: &Fixture) -> RepoPath {
-    let name = OsString::from_vec(b"caf\xe9".to_vec());
-    let blob = fixture.git(&["rev-parse", "HEAD:conflict"]);
+/// `content` names an object, such as `HEAD:file`.
+fn track_a_name_that_is_not_utf8(fixture: &Fixture, name: &[u8], content: &str) -> RepoPath {
+    let name = OsString::from_vec(name.to_vec());
+    let blob = fixture.git(&["rev-parse", content]);
     let mut entry = OsString::from(format!("100644,{},", blob.trim_end()));
     entry.push(&name);
     fixture.git(&[
@@ -907,7 +911,7 @@ fn lists_every_tracked_file_once_and_every_commit_with_its_body() {
     fixture.commit("main");
     let merge = fixture.git_in(&fixture.root(), &["merge", "other"]);
     assert!(!merge.status.success());
-    let not_utf8 = track_a_name_that_is_not_utf8(&fixture);
+    let not_utf8 = track_a_name_that_is_not_utf8(&fixture, b"caf\xe9", "HEAD:conflict");
     fixture.write("untracked", "");
     let repository = fixture.open();
 
@@ -1265,6 +1269,1233 @@ fn a_file_with_the_name_of_a_former_folder_has_only_its_own_commits() {
             ("始まり", name("bin/tool"), None),
         ]
     );
+}
+
+/// The functions of a file, asked by the name it has on disk and in the last commit.
+fn functions(repository: &Repository, path: &str) -> Vec<SeenFunction> {
+    functions_of(repository, path, path)
+}
+
+fn functions_of(repository: &Repository, path: &str, committed_as: &str) -> Vec<SeenFunction> {
+    let query = Query::Functions {
+        path: RepoPath::new(path),
+        committed_as: RepoPath::new(committed_as),
+    };
+    match repository.answer(&query).unwrap() {
+        Answer::Functions(functions) => functions,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Each function by its name, with its lines.
+fn outline(functions: &[SeenFunction]) -> Vec<(&str, RangeInclusive<u32>)> {
+    functions
+        .iter()
+        .map(|seen| (seen.function.name.as_str(), seen.function.lines.clone()))
+        .collect()
+}
+
+#[test]
+fn lists_the_functions_of_the_last_commit_and_not_of_the_disk() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "src/庭.rs",
+        "fn sweep() {\n    1;\n}\n\nfn rake() {\n    1;\n}\n",
+    );
+    fixture.commit("始まり");
+    fixture.write("src/庭.rs", "\n\nfn only_on_disk() {\n}\n");
+    fixture.git(&["add", "src/庭.rs"]);
+
+    let functions = functions(&fixture.open(), "src/庭.rs");
+
+    assert_eq!(outline(&functions), [("sweep", 1..=3), ("rake", 5..=7)]);
+    let version = fixture.sha("HEAD:src/庭.rs");
+    assert!(functions.iter().all(|seen| seen.version == version));
+}
+
+/// Whatever is not an ordinary file is left out by what it is, and not because no function is in it.
+#[test]
+fn finds_no_function_where_the_last_commit_has_no_file_or_no_function() {
+    const FUNCTION: &str = "fn sweep() {}\n";
+    let fixture = Fixture::new();
+    fixture.write("untracked.rs", FUNCTION);
+    let repository = fixture.open();
+    assert_eq!(functions(&repository, "untracked.rs"), []);
+
+    fixture.write("tracked.rs", FUNCTION);
+    fixture.write("folder.rs/inside.rs", FUNCTION);
+    fixture.write("empty.rs", "");
+    fixture.write("without.rs", "// 庭\n");
+    symlink(FUNCTION, fixture.root().join("link.rs")).unwrap();
+    fixture.git(&["add", "--all"]);
+    fixture.git(&["rm", "--quiet", "--cached", "untracked.rs"]);
+    let module = format!("160000,{},module.rs", "1".repeat(40));
+    fixture.git(&["update-index", "--add", "--cacheinfo", &module]);
+    fixture.git(&["commit", "--quiet", "--message", "始まり"]);
+
+    for name in [
+        "untracked.rs",
+        "folder.rs",
+        "folder.rs/",
+        "empty.rs",
+        "without.rs",
+        "link.rs",
+        "module.rs",
+    ] {
+        assert_eq!(functions(&repository, name), [], "{name}");
+    }
+    assert_eq!(
+        outline(&functions(&repository, "tracked.rs")),
+        [("sweep", 1..=1)]
+    );
+}
+
+#[test]
+fn says_that_git_could_not_read_the_file_with_the_functions() {
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", "fn sweep() {}\n");
+    fixture.commit("始まり");
+    let (place, aside) = hide_object(&fixture, &fixture.sha("HEAD:garden.rs"));
+    let repository = fixture.open();
+    let query = Query::Functions {
+        path: RepoPath::new("garden.rs"),
+        committed_as: RepoPath::new("garden.rs"),
+    };
+
+    let answer = repository.answer(&query);
+
+    let Err(GitError::Failed { command, .. }) = answer else {
+        panic!("a file that is not there was read: {answer:#?}");
+    };
+    assert_eq!(command, "cat-file");
+    fs::rename(&aside, &place).unwrap();
+    assert_eq!(
+        functions(&repository, "garden.rs").len(),
+        1,
+        "the failure is not kept"
+    );
+}
+
+/// A version that was read before is not read again, so its content can be gone.
+#[test]
+fn finds_the_functions_again_only_after_the_file_has_changed() {
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", "fn sweep() {}\n");
+    fixture.commit("始まり");
+    let repository = fixture.open();
+    let before = functions(&repository, "garden.rs");
+
+    fixture.commit("nothing");
+    hide_object(&fixture, &before[0].version);
+    assert_eq!(functions(&repository, "garden.rs"), before);
+
+    fixture.write("garden.rs", "\nfn sweep() {}\n");
+    fixture.commit("change");
+    assert_eq!(
+        outline(&functions(&repository, "garden.rs")),
+        [("sweep", 2..=2)]
+    );
+}
+
+/// The page keeps the names it was opened with and asks again on every refresh.
+#[test]
+fn finds_the_functions_of_a_file_before_and_after_its_rename_is_committed() {
+    let fixture = Fixture::new();
+    fixture.write("old.rs", "fn sweep() {}\n");
+    fixture.commit("始まり");
+    fixture.git(&["mv", "old.rs", "new.rs"]);
+    let repository = fixture.open();
+    let functions = || functions_of(&repository, "new.rs", "old.rs");
+    assert_eq!(outline(&functions()), [("sweep", 1..=1)]);
+
+    fixture.commit("rename");
+    assert_eq!(outline(&functions()), [("sweep", 1..=1)]);
+
+    fixture.write("old.rs", "fn another_file() {}\n");
+    fixture.commit("the old name is free");
+    assert_eq!(outline(&functions()), [("sweep", 1..=1)]);
+}
+
+/// Each name would also stand for the file `ab.rs`, for an option or for the end of a range, if git
+/// took it for more than a name.
+const SPECIAL_NAMES: [&str; 8] = [
+    "[ab]*.rs",
+    "*.rs",
+    "-L1,1:ab.rs",
+    "--all.rs",
+    ":(top)ab.rs",
+    ":ab.rs",
+    "縁側/障子 の\n\"紙\".rs",
+    "ab.rs:1,2.rs",
+];
+
+#[test]
+fn a_function_is_that_of_the_file_with_exactly_this_name() {
+    const NOT_UTF8: &[u8] = b"caf\xe9.rs";
+    let content = |line: &str| format!("\nfn sweep() {{\n    {line};\n}}\n");
+    let fixture = Fixture::new();
+    fixture.write("ab.rs", "fn decoy() {}\n");
+    fixture.write("one", content("1"));
+    fixture.write("two", content("2"));
+    for name in SPECIAL_NAMES {
+        fixture.write(name, content("1"));
+    }
+    fixture.commit("始まり");
+    // After the other commits, which take what is on disk.
+    let mut names = SPECIAL_NAMES.map(RepoPath::new).to_vec();
+    for name in SPECIAL_NAMES {
+        fixture.write(name, content("2"));
+        fixture.commit(&format!("change {name:?}"));
+    }
+    names.push(track_a_name_that_is_not_utf8(
+        &fixture, NOT_UTF8, "HEAD:one",
+    ));
+    fixture.git(&["commit", "--quiet", "--message", "始まり"]);
+    let not_utf8 = track_a_name_that_is_not_utf8(&fixture, NOT_UTF8, "HEAD:two");
+    let subject = format!("change {:?}", not_utf8.as_os_str());
+    fixture.git(&["commit", "--quiet", "--message", &subject]);
+    let repository = fixture.open();
+
+    for name in &names {
+        let (path, committed_as) = (name.clone(), name.clone());
+        let query = Query::Functions { path, committed_as };
+        let Ok(Answer::Functions(functions)) = repository.answer(&query) else {
+            panic!("no functions of {name:?}");
+        };
+        assert_eq!(outline(&functions), [("sweep", 2..=4)], "{name:?}");
+
+        let query = Query::Function {
+            path: name.clone(),
+            committed_as: name.clone(),
+            seen: functions[0].clone(),
+        };
+        let Ok(Answer::Function(detail)) = repository.answer(&query) else {
+            panic!("no history of the function in {name:?}");
+        };
+        let change = format!("change {:?}", name.as_os_str());
+        assert_eq!(function_subjects(&detail), [&change, "始まり"]);
+
+        let patch = function_diff(&repository, &detail, 0).unwrap();
+        assert_eq!(
+            written(&patch),
+            [" fn sweep() {", "-    1;", "+    2;", " }"],
+            "{name:?}"
+        );
+    }
+}
+
+/// The text of functions, each with the lines of its body. An empty line stands between two of them.
+fn source(functions: &[(&str, &[&str])]) -> String {
+    let function = |(name, body): &(&str, &[&str])| {
+        let body: String = body.iter().map(|line| format!("    {line};\n")).collect();
+        format!("fn {name}() {{\n{body}}}\n")
+    };
+    functions
+        .iter()
+        .map(function)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A function as a page keeps it that was opened from the list of the file.
+fn seen(repository: &Repository, path: &str, name: &str) -> SeenFunction {
+    let functions = functions(repository, path);
+    let named: Vec<_> = functions
+        .into_iter()
+        .filter(|seen| seen.function.name == name)
+        .collect();
+    let [seen] = <[_; 1]>::try_from(named).unwrap();
+    seen
+}
+
+/// What the page of a function gets on a refresh.
+fn function_again(
+    repository: &Repository,
+    path: &str,
+    seen: &SeenFunction,
+) -> Result<FunctionDetail, GitError> {
+    let query = Query::Function {
+        path: RepoPath::new(path),
+        committed_as: RepoPath::new(path),
+        seen: seen.clone(),
+    };
+    repository.answer(&query).map(|answer| match answer {
+        Answer::Function(detail) => detail,
+        other => panic!("{other:?}"),
+    })
+}
+
+fn function_subjects(detail: &FunctionDetail) -> Vec<&str> {
+    let commits = detail.commits.iter();
+    commits.map(|found| found.commit.subject.as_str()).collect()
+}
+
+fn function(repository: &Repository, path: &str, name: &str) -> FunctionDetail {
+    function_again(repository, path, &seen(repository, path, name)).unwrap()
+}
+
+#[test]
+fn follows_a_function_to_the_commit_that_added_it() {
+    let fixture = Fixture::new();
+    let commit = |path: &str, functions: &[(&str, &[&str])], message: &str| {
+        fixture.write(path, source(functions));
+        fixture.commit(message);
+    };
+    let rake: (&str, &[&str]) = ("rake", &["1", "2"]);
+    commit("garden.rs", &[rake], "without it");
+    commit("garden.rs", &[rake, ("sweep", &["1", "2", "3"])], "add it");
+    let rake: (&str, &[&str]) = ("rake", &["1", "2", "3", "4"]);
+    commit("garden.rs", &[rake, ("sweep", &["1", "2", "3"])], "move it");
+    let sweep: (&str, &[&str]) = ("sweep", &["one", "2", "3"]);
+    commit("garden.rs", &[rake, sweep], "change it\n\nbecause");
+    let after: (&str, &[&str]) = ("water", &["one", "2", "3"]);
+    commit("garden.rs", &[rake, sweep, after], "add one after it");
+    let before: (&str, &[&str]) = ("trim", &["one", "2", "3"]);
+    commit(
+        "garden.rs",
+        &[rake, before, sweep, after],
+        "add one before it",
+    );
+    fixture.git(&["mv", "garden.rs", "庭.rs"]);
+    fixture.commit("rename the file");
+    let sweep: (&str, &[&str]) = ("sweep", &["one", "2", "three"]);
+    commit("庭.rs", &[rake, before, sweep, after], "last");
+    fixture.git(&["tag", "v1"]);
+    fixture.write("庭.rs", "");
+    let repository = fixture.open();
+
+    let detail = function(&repository, "庭.rs", "sweep");
+
+    let whole = history(&repository);
+    let expected: Vec<FunctionCommit> = ["last", "change it", "add it"]
+        .iter()
+        .map(|subject| whole.iter().find(|c| c.subject == *subject).unwrap())
+        .cloned()
+        .enumerate()
+        .map(|(nth, commit)| FunctionCommit {
+            commit,
+            nth,
+            own_lines: None,
+        })
+        .collect();
+    assert_eq!(expected[1].commit.body, "because");
+    assert_eq!(expected[0].commit.refs.len(), 2);
+    assert_eq!(
+        detail,
+        FunctionDetail {
+            tip: whole[0].sha.clone(),
+            path: RepoPath::new("庭.rs"),
+            function: Function {
+                name: "sweep".to_owned(),
+                lines: 14..=18,
+            },
+            commits: expected,
+        }
+    );
+}
+
+/// The page keeps the function as it was when it was opened, and asks again on every refresh.
+#[test]
+fn an_open_function_is_found_again_after_a_commit() {
+    let sweep: (&str, &[&str]) = ("sweep", &["1", "2", "3", "4"]);
+    let changed: (&str, &[&str]) = ("sweep", &["1", "2", "3", "four"]);
+    let renamed: (&str, &[&str]) = ("brush", &["1", "2", "3", "4"]);
+    let rake: (&str, &[&str]) = ("rake", &["5"]);
+    let another = "impl Broom {\n    fn sweep() {\n        6;\n    }\n}\n\n".to_owned();
+    let found = |name: &str, lines, subjects: &[&str]| {
+        let subjects = subjects.iter().map(|subject| (*subject).to_owned());
+        Ok((name.to_owned(), lines, subjects.collect::<Vec<_>>()))
+    };
+    let gone = || {
+        Err(GitError::NoSuchFunction {
+            name: "sweep".to_owned(),
+            path: RepoPath::new("garden.rs"),
+        })
+    };
+    for (commit, content, expected) in [
+        (
+            "nothing",
+            source(&[sweep]),
+            found("sweep", 1..=6, &["始まり"]),
+        ),
+        (
+            "move",
+            source(&[rake, sweep]),
+            found("sweep", 5..=10, &["始まり"]),
+        ),
+        (
+            "change",
+            source(&[changed]),
+            found("sweep", 1..=6, &["change", "始まり"]),
+        ),
+        (
+            "rename",
+            source(&[rake, renamed]),
+            found("brush", 5..=10, &["rename", "始まり"]),
+        ),
+        (
+            "add one of the same name",
+            another + &source(&[sweep]),
+            found("sweep", 7..=12, &["始まり"]),
+        ),
+        ("delete", source(&[rake]), gone()),
+        ("delete all", String::new(), gone()),
+    ] {
+        let fixture = Fixture::new();
+        fixture.write("garden.rs", source(&[sweep]));
+        fixture.commit("始まり");
+        let repository = fixture.open();
+        let seen = seen(&repository, "garden.rs", "sweep");
+        fixture.write("garden.rs", content);
+        let tip = fixture.commit(commit);
+
+        let answer = function_again(&repository, "garden.rs", &seen);
+
+        let answer = answer.map(|detail| {
+            assert_eq!(detail.tip, tip);
+            let subjects = function_subjects(&detail).into_iter().map(str::to_owned);
+            let subjects = subjects.collect::<Vec<_>>();
+            (detail.function.name, detail.function.lines, subjects)
+        });
+        assert_eq!(answer, expected, "{commit}");
+    }
+}
+
+#[test]
+fn an_open_function_is_gone_with_its_file_and_with_the_last_commit() {
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", source(&[("sweep", &["1"])]));
+    fixture.commit("始まり");
+    let repository = fixture.open();
+    let seen = seen(&repository, "garden.rs", "sweep");
+    let gone = Err(GitError::NoSuchFunction {
+        name: "sweep".to_owned(),
+        path: RepoPath::new("garden.rs"),
+    });
+
+    fixture.git(&["switch", "--quiet", "--orphan", "empty"]);
+    assert_eq!(function_again(&repository, "garden.rs", &seen), gone);
+    fixture.commit("without the file");
+    let answer = function_again(&repository, "garden.rs", &seen);
+    assert_eq!(answer, gone);
+    assert_eq!(
+        answer.unwrap_err().to_string(),
+        "function sweep no longer exists in garden.rs"
+    );
+}
+
+#[test]
+fn an_open_function_has_the_history_of_the_branch_that_is_checked_out() {
+    let fixture = Fixture::new();
+    let sweep = |line: &str| source(&[("sweep", &["1", line])]);
+    fixture.write("garden.rs", sweep("2"));
+    fixture.commit("始まり");
+    fixture.git(&["branch", "other"]);
+    fixture.write("garden.rs", sweep("two"));
+    fixture.commit("at once");
+    let repository = fixture.open();
+    let seen = seen(&repository, "garden.rs", "sweep");
+    fixture.git(&["switch", "--quiet", "other"]);
+    fixture.write("garden.rs", sweep("zwei"));
+    fixture.commit("a detour");
+    fixture.write("garden.rs", sweep("two"));
+    let tip = fixture.commit("the same in the end");
+
+    let detail = function_again(&repository, "garden.rs", &seen).unwrap();
+
+    assert_eq!(detail.tip, tip);
+    assert_eq!(detail.function, seen.function);
+    assert_eq!(
+        function_subjects(&detail),
+        ["the same in the end", "a detour", "始まり"]
+    );
+}
+
+/// The page keeps the names of the file too.
+#[test]
+fn an_open_function_is_found_after_the_rename_of_its_file_is_committed() {
+    let fixture = Fixture::new();
+    let sweep: (&str, &[&str]) = ("sweep", &["1", "2", "3", "4", "5"]);
+    fixture.write("old.rs", source(&[sweep]));
+    fixture.commit("始まり");
+    fixture.git(&["mv", "old.rs", "new.rs"]);
+    let repository = fixture.open();
+    let [seen] = <[_; 1]>::try_from(functions_of(&repository, "new.rs", "old.rs")).unwrap();
+    let query = Query::Function {
+        path: RepoPath::new("new.rs"),
+        committed_as: RepoPath::new("old.rs"),
+        seen,
+    };
+    let ask = || match repository.answer(&query) {
+        Ok(Answer::Function(detail)) => (
+            detail.path.display(),
+            detail.function.lines,
+            detail.commits.len(),
+        ),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(ask(), ("old.rs".to_owned(), 1..=7, 1));
+
+    fixture.write("new.rs", source(&[("rake", &["1"]), sweep]));
+    fixture.commit("rename");
+    assert_eq!(ask(), ("new.rs".to_owned(), 5..=11, 1));
+}
+
+/// What the commit with this index in the history of a function did to it.
+fn function_diff(
+    repository: &Repository,
+    detail: &FunctionDetail,
+    index: usize,
+) -> Result<Patch, GitError> {
+    let found = &detail.commits[index];
+    let query = Query::Diff(DiffTarget {
+        path: detail.path.clone(),
+        old_path: None,
+        range: DiffRange::Function {
+            tip: detail.tip.clone(),
+            lines: detail.function.lines.clone(),
+            commit: found.commit.sha.clone(),
+            nth: found.nth,
+            own_lines: found.own_lines.clone(),
+        },
+    });
+    repository.answer(&query).map(|answer| match answer {
+        Answer::Diff(patch) => patch,
+        other => panic!("{other:?}"),
+    })
+}
+
+/// Every commit in the history of a function by its subject, with the lines of its patch. The patch
+/// says nothing about the rest of the file.
+fn function_patches(repository: &Repository, path: &str, name: &str) -> Vec<(String, Vec<String>)> {
+    let detail = function(repository, path, name);
+    let whole = history(repository);
+    let patch = |(index, FunctionCommit { commit, .. }): (usize, &FunctionCommit)| {
+        assert!(whole.contains(commit), "{commit:?} is not as elsewhere");
+        let patch = function_diff(repository, &detail, index).unwrap();
+        assert_eq!(patch.notes, [""; 0]);
+        assert!(!patch.truncated);
+        let [hunk] = &patch.hunks[..] else {
+            panic!("{} has not one hunk: {patch:#?}", commit.subject);
+        };
+        assert_eq!(hunk.context, "", "it would name a neighbour");
+        assert_eq!(hunk.new_start, hunk.lines[0].new);
+        (commit.subject.clone(), written(&patch))
+    };
+    detail.commits.iter().enumerate().map(patch).collect()
+}
+
+/// To compare with the answer of [`function_patches`].
+fn patches(expected: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+    let own = |lines: &[&str]| lines.iter().map(|line| (*line).to_owned()).collect();
+    let owned = |(subject, lines): &(&str, &[&str])| ((*subject).to_owned(), own(lines));
+    expected.iter().map(owned).collect()
+}
+
+/// Every commit here changes, adds or deletes a neighbour too, and one of them renames the file.
+#[test]
+fn a_commit_in_the_history_of_a_function_shows_what_it_did_to_that_function_only() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "garden.rs",
+        source(&[("rake", &["1"]), ("sweep", &["1", "2", "3"])]),
+    );
+    fixture.commit("始まり");
+    let water: (&str, &[&str]) = ("water", &["4", "5", "6"]);
+    fixture.write(
+        "garden.rs",
+        source(&[("rake", &["one"]), ("sweep", &["one", "2", "3"]), water]),
+    );
+    fixture.commit("change");
+    fixture.git(&["mv", "garden.rs", "庭.rs"]);
+    fixture.write(
+        "庭.rs",
+        source(&[("rake", &["one", "2"]), ("sweep", &["one", "two", "3"])]),
+    );
+    fixture.commit("rename");
+    fixture.write("庭.rs", source(&[("sweep", &["one", "two", "three"])]));
+    fixture.commit("alone");
+
+    assert_eq!(
+        function_patches(&fixture.open(), "庭.rs", "sweep"),
+        patches(&[
+            (
+                "alone",
+                &[
+                    " fn sweep() {",
+                    "     one;",
+                    "     two;",
+                    "-    3;",
+                    "+    three;",
+                    " }"
+                ]
+            ),
+            (
+                "rename",
+                &[
+                    " fn sweep() {",
+                    "     one;",
+                    "-    2;",
+                    "+    two;",
+                    "     3;",
+                    " }"
+                ]
+            ),
+            (
+                "change",
+                &[
+                    " fn sweep() {",
+                    "-    1;",
+                    "+    one;",
+                    "     2;",
+                    "     3;",
+                    " }"
+                ]
+            ),
+            (
+                "始まり",
+                &["+fn sweep() {", "+    1;", "+    2;", "+    3;", "+}"]
+            ),
+        ])
+    );
+}
+
+const RAKE: (&str, &[&str]) = ("rake", &["7", "8"]);
+const WATER: (&str, &[&str]) = ("water", &["4", "5", "6"]);
+
+/// git has no patch for these merges. They show what they did to their first parent, and the whole
+/// function around it as every other commit does.
+#[test]
+fn a_merge_in_the_history_of_a_function_shows_what_it_did_to_its_first_parent() {
+    let fixture = Fixture::new();
+    let commit = |functions: &[(&str, &[&str])], message: &str| {
+        fixture.write("garden.rs", source(functions));
+        fixture.commit(message);
+    };
+    commit(&[RAKE, ("sweep", &["1", "2", "3", "4", "5"])], "始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    commit(&[RAKE, ("sweep", &["side", "2", "3", "4", "5"])], "side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    commit(&[RAKE, ("sweep", &["main", "2", "3", "4", "5"])], "main");
+    let merge = fixture.git_in(&fixture.root(), &["merge", "side"]);
+    assert!(!merge.status.success());
+    let both: (&str, &[&str]) = ("sweep", &["both", "2", "3", "4", "5"]);
+    commit(&[RAKE, both], "merge");
+    let later: (&str, &[&str]) = ("sweep", &["both", "2", "3", "4", "5", "6"]);
+    commit(&[WATER, RAKE, later], "later");
+    let repository = fixture.open();
+    let merged = [
+        " fn sweep() {",
+        "-    main;",
+        "+    both;",
+        "     2;",
+        "     3;",
+        "     4;",
+        "     5;",
+        " }",
+    ];
+
+    let patches = function_patches(&repository, "garden.rs", "sweep");
+    let order: Vec<_> = patches.iter().map(|(subject, _)| subject).collect();
+    assert_eq!(order, ["later", "merge", "main", "side", "始まり"]);
+    assert_eq!(patches[1].1, merged);
+
+    // The end of the function looks like that of a new neighbour, seen from the merge.
+    let later: (&str, &[&str]) = ("sweep", &["both", "2", "3", "4", "new"]);
+    commit(&[WATER, RAKE, later, ("brush", &["1"])], "change the end");
+    commit(&[WATER, RAKE, later, ("brush", &["5"])], "elsewhere");
+    let patches = function_patches(&repository, "garden.rs", "sweep");
+    assert_eq!(patches[2].0, "merge");
+    assert_eq!(patches[2].1, merged);
+}
+
+/// Between the merge and the last commit nothing of the function has stayed, not even its name, and
+/// another one looks like it.
+#[test]
+fn a_merge_is_shown_although_the_function_was_written_anew_since() {
+    let fixture = Fixture::new();
+    let commit = |functions: &[(&str, &[&str])], message: &str| {
+        fixture.write("garden.rs", source(functions));
+        fixture.commit(message);
+    };
+    commit(&[WATER, RAKE, ("sweep", &["1", "2"])], "始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    commit(&[WATER, RAKE, ("sweep", &["side", "2"])], "side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    commit(&[WATER, RAKE, ("sweep", &["main", "2"])], "main");
+    let merge = fixture.git_in(&fixture.root(), &["merge", "side"]);
+    assert!(!merge.status.success());
+    commit(&[WATER, RAKE, ("sweep", &["both", "2"])], "merge");
+    commit(&[WATER, RAKE, ("sweep", &["both", "two"])], "write it anew");
+    commit(&[WATER, RAKE, ("sweep", &["three", "two"])], "and more");
+    commit(&[WATER, RAKE, ("brush", &["three", "two"])], "rename");
+    let copy: (&str, &[&str]) = ("sweep", &["both", "2"]);
+    commit(
+        &[WATER, RAKE, ("brush", &["three", "two"]), copy],
+        "add one like it",
+    );
+
+    let patches = function_patches(&fixture.open(), "garden.rs", "brush");
+
+    let order: Vec<_> = patches.iter().map(|(subject, _)| subject).collect();
+    assert_eq!(order[..4], ["rename", "and more", "write it anew", "merge"]);
+    assert_eq!(
+        patches[3].1,
+        [" fn sweep() {", "-    main;", "+    both;", "     2;", " }"]
+    );
+}
+
+/// Attributes can turn the patch of a file off. From 2.54 on git would do that for a function too.
+#[test]
+fn shows_a_function_of_a_file_that_counts_as_binary() {
+    const NAME: &str = "縁側/障子 の\n\"紙\".rs";
+    let fixture = Fixture::new();
+    fixture.write(".gitattributes", "*.rs -diff\n");
+    let commit = |line: &str, message: &str| {
+        fixture.write(NAME, source(&[RAKE, ("sweep", &[line]), WATER]));
+        fixture.commit(message)
+    };
+    commit("1", "始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    commit("side", "side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    commit("main", "main");
+    let merge = fixture.git_in(&fixture.root(), &["merge", "side"]);
+    assert!(!merge.status.success());
+    let merge = commit("both", "merge");
+    let repository = fixture.open();
+    let file = change(ChangeKind::Modified, NAME, lines(1, 1));
+    let of_the_file = diff(&repository, &file, DiffRange::Commit(merge));
+    assert_eq!(of_the_file.notes, ["Binary file"]);
+
+    let first = |line| [" fn sweep() {", "-    1;", line, " }"];
+    assert_eq!(
+        function_patches(&repository, NAME, "sweep"),
+        patches(&[
+            (
+                "merge",
+                &[" fn sweep() {", "-    main;", "+    both;", " }"]
+            ),
+            ("main", &first("+    main;")),
+            ("side", &first("+    side;")),
+            ("始まり", &["+fn sweep() {", "+    1;", "+}"]),
+        ])
+    );
+}
+
+#[test]
+fn shows_a_function_with_any_line_ending_and_without_the_last_one() {
+    let fixture = Fixture::new();
+    let content = |line: &str, end: &str| {
+        format!("fn rake() {{\r\n    7;\r\n}}\r\n\r\nfn sweep() {{\r\n    {line};\r\n}}{end}")
+    };
+    for (line, end, message) in [
+        ("1", "", "始まり"),
+        ("2", "", "change"),
+        ("2", "\r\n", "end the last line"),
+    ] {
+        fixture.write("garden.rs", content(line, end));
+        fixture.commit(message);
+    }
+
+    assert_eq!(
+        function_patches(&fixture.open(), "garden.rs", "sweep"),
+        patches(&[
+            (
+                "end the last line",
+                &[" fn sweep() {", "     2;", "-}", "+}"]
+            ),
+            ("change", &[" fn sweep() {", "-    1;", "+    2;", " }"]),
+            ("始まり", &["+fn sweep() {", "+    1;", "+}"]),
+        ])
+    );
+}
+
+#[test]
+fn does_not_show_another_commit_than_the_one_that_was_asked_for() {
+    let fixture = Fixture::new();
+    for line in ["1", "2"] {
+        fixture.write("garden.rs", source(&[("sweep", &[line])]));
+        fixture.commit(line);
+    }
+    let repository = fixture.open();
+    let mut detail = function(&repository, "garden.rs", "sweep");
+    assert_eq!(function_subjects(&detail), ["2", "1"]);
+    let places = detail.commits.iter().map(|found| found.nth);
+    assert_eq!(places.collect::<Vec<_>>(), [0, 1]);
+
+    for (index, nth) in [(0, 1), (1, 0), (1, 2)] {
+        detail.commits[index].nth = nth;
+        let answer = function_diff(&repository, &detail, index);
+        let Err(GitError::Unexpected { command, detail }) = answer else {
+            panic!("{answer:?}");
+        };
+        assert_eq!(command, "log");
+        assert!(detail.contains(&format!("number {nth}")), "{detail}");
+    }
+}
+
+/// The function was once longer than any patch that hiroen reads.
+#[test]
+fn reads_only_the_beginning_of_an_enormous_patch_of_a_function() {
+    const LIMIT: usize = 8 << 20;
+    let fixture = Fixture::new();
+    let long = "    0123456789;\n".repeat(LIMIT / 16 + 1000);
+    fixture.write("garden.rs", format!("fn sweep() {{\n{long}}}\n"));
+    fixture.commit("始まり");
+    fixture.write("garden.rs", source(&[("sweep", &["1"])]));
+    fixture.commit("change");
+    let repository = fixture.open();
+    let detail = function(&repository, "garden.rs", "sweep");
+
+    for (nth, kind) in [(0, LineKind::Removed), (1, LineKind::Added)] {
+        let patch = function_diff(&repository, &detail, nth).unwrap();
+
+        assert!(patch.truncated);
+        let shown = &patch.hunks[0].lines;
+        let count = shown.iter().filter(|line| line.kind == kind).count();
+        assert!(count > LIMIT / 17 - 100 && count <= LIMIT / 16, "{count}");
+    }
+}
+
+/// The side renames the file and deletes a neighbour, so its first parent knows the file by its old
+/// name. Later the file gets a third name, and then so much new text that it does not look like the
+/// one of the merge any more.
+#[test]
+fn a_merge_shows_only_the_function_although_its_file_was_renamed() {
+    let fixture = Fixture::new();
+    let sweep = |first, last| source(&[("sweep", &[first, "2", "3", "4", "5", "6", last])]);
+    let with_neighbours = |neighbour: &str, sweep: String| {
+        let below = source(&[WATER, ("prune", &["1"]), ("plant", &["2"])]);
+        format!("{neighbour}{sweep}\n{below}")
+    };
+    let rake = format!("{}\n", source(&[RAKE]));
+    fixture.write("one.rs", with_neighbours(&rake, sweep("1", "7")));
+    fixture.commit("始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    fixture.git(&["mv", "one.rs", "two.rs"]);
+    fixture.write("two.rs", with_neighbours("", sweep("1", "side")));
+    fixture.commit("side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    fixture.write("one.rs", with_neighbours(&rake, sweep("main", "7")));
+    fixture.commit("main");
+    fixture.git(&["merge", "--quiet", "side", "--message", "merge"]);
+    let repository = fixture.open();
+    let merged = [
+        " fn sweep() {",
+        "     main;",
+        "     2;",
+        "     3;",
+        "     4;",
+        "     5;",
+        "     6;",
+        "-    7;",
+        "+    side;",
+        " }",
+    ];
+    let patches = function_patches(&repository, "two.rs", "sweep");
+    assert_eq!(patches[0].0, "merge");
+    assert_eq!(patches[0].1, merged);
+
+    fixture.git(&["mv", "two.rs", "three.rs"]);
+    fixture.commit("rename");
+    let names: Vec<_> = (0..40).map(|n| format!("new_{n}")).collect();
+    let new: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), &["1"][..]))
+        .collect();
+    let grown = format!("{}\n", source(&new));
+    fixture.write("three.rs", with_neighbours(&grown, sweep("main", "side")));
+    fixture.commit("grow");
+    let patches = function_patches(&repository, "three.rs", "sweep");
+    assert_eq!(patches[0].0, "merge");
+    assert_eq!(patches[0].1, merged);
+}
+
+#[test]
+fn a_merge_that_changed_only_a_neighbour_is_not_in_the_history_of_a_function() {
+    let fixture = Fixture::new();
+    let commit = |functions: &[(&str, &[&str])], message: &str| {
+        fixture.write("garden.rs", source(functions));
+        fixture.commit(message);
+    };
+    let sweep = ("sweep", &["1"][..]);
+    commit(&[RAKE, WATER, sweep], "始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    commit(&[("rake", &["seven", "8"]), WATER, sweep], "side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    commit(&[RAKE, WATER, ("sweep", &["one"])], "main");
+    fixture.git(&["merge", "--quiet", "side", "--message", "merge"]);
+    let repository = fixture.open();
+    assert_eq!(file_subjects(&repository, "garden.rs")[0], "merge");
+
+    let detail = function(&repository, "garden.rs", "sweep");
+
+    assert_eq!(function_subjects(&detail), ["main", "始まり"]);
+}
+
+/// The commits that the page of a function has after its file had these versions, each with the subject
+/// of its commit. Each of them opens.
+fn subjects_after(path: &str, versions: &[(&str, &str)], name: &str) -> Vec<String> {
+    let fixture = Fixture::new();
+    for (subject, content) in versions {
+        fixture.write(path, content);
+        fixture.commit(subject);
+    }
+    let patches = function_patches(&fixture.open(), path, name);
+    patches.into_iter().map(|(subject, _)| subject).collect()
+}
+
+/// git goes on with the lines that were there before the function.
+#[test]
+fn the_history_of_a_function_ends_with_the_commit_that_added_it() {
+    let sweep = "fn sweep() {\n    1;\n    2;\n}\n";
+    let changed = "fn sweep() {\n    1;\n    two;\n}\n";
+    let rake = "fn rake() {\n    7;\n    8;\n}\n";
+    let places = [
+        (
+            "a comment",
+            "// rake\n// sweep\n",
+            "// rake\n// sweep here\n",
+        ),
+        ("the only line", "mod garden;\n", "pub mod garden;\n"),
+        (
+            "another function",
+            rake,
+            "fn rake() {\n    seven;\n    8;\n}\n",
+        ),
+        (
+            "something else with the same lines inside",
+            "mod sweep {\n    1;\n    2;\n}\n",
+            "pub mod sweep {\n    1;\n    2;\n}\n",
+        ),
+        ("itself, which was deleted", sweep, "// gone\n"),
+    ];
+    let histories = places.map(|(place, before, reworded)| {
+        let versions = [
+            ("始まり", before),
+            ("reword", reworded),
+            ("add", sweep),
+            ("change", changed),
+        ];
+        (place, subjects_after("garden.rs", &versions, "sweep"))
+    });
+    let expected = places.map(|(place, ..)| (place, vec!["change".to_owned(), "add".to_owned()]));
+    assert_eq!(histories, expected);
+}
+
+/// git goes on with the lines that the function came with, and they are the history of another one that
+/// is still there.
+#[test]
+fn a_function_that_was_split_off_begins_there() {
+    let sweep = source(&[("sweep", &["1", "2", "3", "4"])]);
+    let changed = source(&[("sweep", &["1", "2", "3", "four"])]);
+    let split = source(&[
+        ("prepare", &["1", "2", "3", "four"]),
+        ("sweep", &["prepare()", "5"]),
+    ]);
+    let versions = [
+        ("始まり", sweep.as_str()),
+        ("change", &changed),
+        ("split", &split),
+    ];
+    assert_eq!(subjects_after("garden.rs", &versions, "prepare"), ["split"]);
+}
+
+/// The commits of each function of a Python file after it had these versions, in the order of the file.
+fn histories_after(versions: &[(&str, String)]) -> Vec<String> {
+    let fixture = Fixture::new();
+    for (subject, content) in versions {
+        fixture.write("garden.py", content);
+        fixture.commit(subject);
+    }
+    let repository = fixture.open();
+    let history = |seen| {
+        let detail = function_again(&repository, "garden.py", &seen).unwrap();
+        function_subjects(&detail).join(", ")
+    };
+    let functions = functions(&repository, "garden.py").into_iter();
+    functions.map(history).collect()
+}
+
+/// For git the end of the first one has become that of the second, which has the same name and the same
+/// first line. But the first one is still there, and has more of its lines.
+#[test]
+fn a_function_below_another_one_of_its_name_begins_with_the_commit_that_added_it() {
+    let basic = |last: &str| {
+        format!(
+            "class Basic:\n    def call(self, r):\n        one(r)\n        two(r)\n        {last}\n"
+        )
+    };
+    let proxy = |first: &str| {
+        format!("\nclass Proxy:\n    def call(self, r):\n        {first}\n        return r\n")
+    };
+    assert_eq!(
+        histories_after(&[
+            ("始まり", basic("return r")),
+            ("add", basic("return 1") + &proxy("r.proxy()")),
+            ("change", basic("return 1") + &proxy("r.proxied()")),
+        ]),
+        ["add, 始まり", "change, add"]
+    );
+}
+
+/// The declarations have its name and stand where its first line was, but it has the lines.
+#[test]
+fn a_function_with_new_declarations_above_it_keeps_its_history() {
+    let body = "        one()\n        two()\n        return 1\n";
+    let declarations =
+        "    def get(self, size: int) -> int: ...\n    def get(self, size: str) -> str: ...\n";
+    let old = format!("class Garden:\n    def get(self, size=1):\n{body}");
+    let new =
+        format!("class Garden:\n{declarations}    def get(self, size: int = 1) -> int:\n{body}");
+    assert_eq!(
+        histories_after(&[("始まり", old), ("types", new)]),
+        ["types", "types", "types, 始まり"]
+    );
+}
+
+/// The last commit indents the whole file anew, and from there on git follows all of it. Every function
+/// has the same first line.
+#[test]
+fn a_function_among_others_with_the_same_first_line_has_its_own_history() {
+    let plugins = |indent: &str, names: &[&str]| {
+        let plugin = |name: &&str| {
+            ["{", "config = function()", "  setup()", name, "end,", "},"]
+                .map(|line| format!("{indent}{line}\n"))
+                .concat()
+        };
+        let plugins: String = names.iter().map(plugin).collect();
+        format!("return {{\n{plugins}}}\n")
+    };
+    let fixture = Fixture::new();
+    for (subject, indent, names) in [
+        ("始まり", "  ", ["  one()", "  two()"].as_slice()),
+        ("add", "  ", &["  one()", "  new()", "  two()"]),
+        ("indent", "\t", &["  one()", "  new()", "  two()"]),
+    ] {
+        fixture.write("plugins.lua", plugins(indent, names));
+        fixture.commit(subject);
+    }
+    let repository = fixture.open();
+    let seen = functions(&repository, "plugins.lua").swap_remove(1);
+
+    let detail = function_again(&repository, "plugins.lua", &seen).unwrap();
+
+    assert_eq!(function_subjects(&detail), ["indent", "add"]);
+}
+
+/// What stands around a method says that it is one.
+#[test]
+fn the_history_of_a_method_ends_with_the_commit_that_added_it() {
+    let class = |inside: &str| format!("class Garden {{\n{inside}}}\n");
+    let field = class("  leaves = 1;\n");
+    let more = class("  leaves = 2;\n");
+    let method = class("  sweep() {\n    return 1;\n  }\n");
+    let versions = [
+        ("始まり", field.as_str()),
+        ("reword", &more),
+        ("add", &method),
+    ];
+    assert_eq!(subjects_after("garden.ts", &versions, "sweep"), ["add"]);
+}
+
+/// It was a function before, too.
+#[test]
+fn a_function_with_another_first_line_keeps_its_history() {
+    for (path, before, after, name) in [
+        (
+            "garden.rs",
+            "fn sweep() {\n    1;\n    2;\n}\n",
+            "fn brush() {\n    1;\n    2;\n}\n",
+            "brush",
+        ),
+        (
+            "garden.rs",
+            "fn sweep() {\n    1;\n    2;\n}\n",
+            "pub fn sweep(\n    broom: Broom,\n    leaves: u32,\n) -> bool {\n    3;\n}\n",
+            "sweep",
+        ),
+        (
+            "garden.ts",
+            "class Garden {\n  sweep() {\n    return 1;\n  }\n}\n",
+            "class Garden {\n  brush() {\n    return 1;\n  }\n}\n",
+            "brush",
+        ),
+        (
+            "garden.py",
+            "class Garden:\n    def sweep(self):\n        return 1\n",
+            "class Garden:\n    def sweep(self, broom):\n        return broom\n",
+            "sweep",
+        ),
+    ] {
+        let versions = [("始まり", before), ("rewrite", after)];
+        let subjects = subjects_after(path, &versions, name);
+        assert_eq!(subjects, ["rewrite", "始まり"], "{after}");
+    }
+}
+
+/// One commit indents the whole class anew, and no empty line stands between its methods. For git it is one
+/// block of other lines, so before that commit git follows all of them.
+#[test]
+fn a_function_has_only_its_own_history_before_its_file_was_indented_anew() {
+    let class = |indent: &str, rake: &[&str], sweep: &[&str]| {
+        let method = |name: &str, body: &[&str]| {
+            let body = body.iter().map(|line| format!("{indent}{indent}{line}\n"));
+            format!("{indent}def {name}(self):\n{}", body.collect::<String>())
+        };
+        let (rake, sweep) = (method("rake", rake), method("sweep", sweep));
+        format!("class Garden:\n{rake}{sweep}")
+    };
+    let fixture = Fixture::new();
+    for (subject, content) in [
+        ("始まり", class("  ", &["1", "2"], &["7", "8"])),
+        ("neighbour", class("  ", &["one", "2"], &["7", "8"])),
+        ("both", class("  ", &["one", "two"], &["7", "eight"])),
+        ("indent", class("    ", &["one", "two"], &["7", "eight"])),
+    ] {
+        fixture.write("garden.py", content);
+        fixture.commit(subject);
+    }
+
+    let found = function_patches(&fixture.open(), "garden.py", "sweep");
+
+    // What was there before the indentation depends on the version of git.
+    assert_eq!(found[0].0, "indent");
+    assert_eq!(
+        found[1..],
+        patches(&[
+            (
+                "both",
+                &["   def sweep(self):", "     7", "-    8", "+    eight"]
+            ),
+            ("始まり", &["+  def sweep(self):", "+    7", "+    8"]),
+        ])
+    );
+}
+
+/// The last commit removed the function above together with the first line of this one, so git follows
+/// both before. From 2.54 on it lists the commit above that only added a third one, and has no patch for
+/// it.
+#[test]
+fn a_commit_for_which_git_has_no_patch_did_not_change_the_function() {
+    let class = |methods: &[&str]| format!("class Garden:\n{}", methods.join("\n"));
+    let rake = "  @cached\n  def rake(self):\n    1\n";
+    let water = "  @cached\n  def water(self):\n    0\n";
+    let sweep = "  def sweep(self):\n    7\n    8\n";
+    let changed = "  def sweep(self, broom):\n    7\n    8\n";
+    let versions = [
+        ("始まり", class(&[rake, sweep])),
+        ("neighbour", class(&[water, rake, sweep])),
+        ("change", class(&[water, changed])),
+    ];
+    let versions = versions
+        .each_ref()
+        .map(|(subject, text)| (*subject, text.as_str()));
+    assert_eq!(
+        subjects_after("garden.py", &versions, "sweep"),
+        ["change", "始まり"]
+    );
+}
+
+/// The new text has an empty line above the function. git takes it for the one that was inside, and so
+/// it follows only the lines below that one. The first line is right above them.
+#[test]
+fn a_function_whose_first_lines_were_all_rewritten_keeps_its_history() {
+    let rake = "class Garden:\n    def rake(self):\n        rake()\n";
+    let with_sweep = |middle: &str| {
+        let sweep = "    def sweep(self):\n        prepare()\n\n        sweep()\n";
+        format!("{rake}\n{sweep}        {middle}()\n        check()\n")
+    };
+    let (once, twice) = (with_sweep("once"), with_sweep("twice"));
+    let rewritten = "class Garden:\n    def rake(self):\n        prepare()\n\n\
+                     \x20   def sweep(self, broom):\n        sweep_with(broom)\n\
+                     \x20       twice()\n        check()\n";
+    let versions = [
+        ("始まり", rake),
+        ("add", &once),
+        ("change", &twice),
+        ("rewrite", rewritten),
+    ];
+    assert_eq!(
+        subjects_after("garden.py", &versions, "sweep"),
+        ["rewrite", "change", "add"]
+    );
+
+    // All lines that git follows were there before, as the end of another function.
+    let longer_rake = format!("{rake}        sweep()\n        once()\n        check()\n");
+    let versions = [
+        ("始まり", longer_rake.as_str()),
+        ("split", &twice),
+        ("rewrite", rewritten),
+    ];
+    assert_eq!(
+        subjects_after("garden.py", &versions, "sweep"),
+        ["rewrite", "split"]
+    );
+}
+
+/// Each branch added the function in the place of a comment, and git lists by date. So a commit about
+/// the comment on one branch stands between the two that added the function.
+#[test]
+fn a_function_that_two_branches_added_has_both_commits_and_nothing_older() {
+    let fixture = Fixture::new();
+    let commit = |content: &str, message: &str| {
+        fixture.write("garden.rs", content);
+        fixture.commit(message);
+    };
+    let sweep = |line: &str| source(&[("sweep", &[line])]);
+    commit("// rake\n", "始まり");
+    fixture.git(&["branch", "side"]);
+    commit(&sweep("main"), "add on main");
+    fixture.git(&["switch", "--quiet", "side"]);
+    commit("// rake and sweep\n", "reword on the side");
+    commit(&sweep("side"), "add on the side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    let merge = fixture.git_in(&fixture.root(), &["merge", "side"]);
+    assert!(!merge.status.success());
+    commit(&sweep("both"), "merge");
+
+    assert_eq!(
+        function_patches(&fixture.open(), "garden.rs", "sweep"),
+        patches(&[
+            (
+                "merge",
+                &[" fn sweep() {", "-    main;", "+    both;", " }"]
+            ),
+            (
+                "add on the side",
+                &["-// rake and sweep", "+fn sweep() {", "+    side;", "+}"]
+            ),
+            (
+                "add on main",
+                &["-// rake", "+fn sweep() {", "+    main;", "+}"]
+            ),
+        ])
+    );
+}
+
+/// The first line of the merge is that of neither parent.
+#[test]
+fn a_function_whose_first_line_was_merged_keeps_the_history_of_both_branches() {
+    let fixture = Fixture::new();
+    let commit = |arguments: &str, message: &str| {
+        let content = format!("fn sweep({arguments}) {{\n    1;\n}}\n");
+        fixture.write("garden.rs", content);
+        fixture.commit(message);
+    };
+    commit("", "始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    commit("broom: u32", "side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    commit("leaves: u32", "main");
+    let merge = fixture.git_in(&fixture.root(), &["merge", "side"]);
+    assert!(!merge.status.success());
+    commit("broom: u32, leaves: u32", "merge");
+
+    let patches = function_patches(&fixture.open(), "garden.rs", "sweep");
+    let order: Vec<_> = patches.iter().map(|(subject, _)| subject).collect();
+    assert_eq!(order, ["merge", "main", "side", "始まり"]);
 }
 
 #[test]
@@ -1970,6 +3201,33 @@ fn changes_nothing_starts_nothing_and_connects_to_nobody() {
         assert_eq!(answer, expected);
     }
     assert_eq!(answers.len(), expected.len());
+    // Without a rename and a merge in the history of a function, less would be asked.
+    let histories = answers.iter().filter_map(|(_, answer)| match answer {
+        Ok(Answer::Function(detail)) => Some((
+            detail.function.name.as_str(),
+            detail.function.lines.clone(),
+            function_subjects(detail),
+        )),
+        _ => None,
+    });
+    let changed = vec!["submodule", "merge", "signed", "side", "two"];
+    let of_one_file = [("sweep", 5..=13, changed), ("rake", 1..=3, vec!["two"])];
+    assert_eq!(
+        histories.collect::<Vec<_>>(),
+        [of_one_file.clone(), of_one_file].concat()
+    );
+    let patches = answers.iter().filter_map(|(query, answer)| match query {
+        Query::Diff(DiffTarget {
+            range: DiffRange::Function { .. },
+            ..
+        }) => Some(answer.as_ref().unwrap()),
+        _ => None,
+    });
+    let patches = patches.collect::<Vec<_>>();
+    assert_eq!(patches.len(), 12);
+    let is_shown =
+        |answer: &&Answer| matches!(answer, Answer::Diff(patch) if patch.hunks.len() == 1);
+    assert!(patches.iter().all(is_shown), "{patches:#?}");
     let failures: Vec<_> = answers
         .iter()
         .filter_map(|(query, answer)| Some((query, answer.as_ref().err()?.to_string())))
@@ -1989,6 +3247,14 @@ fn changes_nothing_starts_nothing_and_connects_to_nobody() {
     for (_, reason) in &failures {
         assert!(reason.contains("lazy fetching disabled"), "{reason}");
     }
+}
+
+/// The first two numbers.
+fn version_of_git(fixture: &Fixture) -> (u32, u32) {
+    let version = fixture.git(&["version"]);
+    let number = version.strip_prefix("git version ").unwrap();
+    let mut parts = number.split('.').map(|part| part.parse().unwrap());
+    (parts.next().unwrap(), parts.next().unwrap())
 }
 
 /// Without this, the test above could pass because nothing in the repository is a danger.
@@ -2037,6 +3303,19 @@ fn plain_git_falls_for_every_trap_in_the_hostile_repository() {
         ["textconv"]
     );
     assert_eq!(starts(&["log"]), ["gpg"]);
+    let log_of_lines = [
+        "-c",
+        "log.showSignature=false",
+        "log",
+        "-L5,13:textconv-renamed.rs",
+    ];
+    // Older versions show the lines as they are.
+    let expected: &[&str] = if version_of_git(fixture) >= (2, 54) {
+        &["textconv"]
+    } else {
+        &[]
+    };
+    assert_eq!(starts(&log_of_lines), expected);
 
     assert!(!hostile.was_contacted());
     let commit = hostile.incomplete.as_str();

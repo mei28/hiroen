@@ -278,7 +278,8 @@ the worktree, and git fails instead. This has two costs:
 
 ## The history of a file
 
-- It comes from `git log --follow`. The page lists all commits and has no row that leads to more of them.
+- It comes from `git log --follow`, which reads all commits at once. The page lists them all, unless it has
+  [functions](#the-functions-of-a-file) below them.
 - A merge is listed only if the file in it differs from that of every parent, as after a conflict. `git log`
   without `--follow` has the same rule. `--follow` alone leaves out all merges, so hiroen adds
   `--diff-merges=combined`.
@@ -312,6 +313,156 @@ the matches took 7.8 ms, at most 12.2 (25 runs).
 
 For this row `git log` starts beside `git for-each-ref` and does not wait for the commit of HEAD. Before that
 the same two series had medians of 93 and 96 ms.
+
+## The functions of a file
+
+- A name comes from the syntax definitions that also color a diff, the last line from the indentation. A
+  parser for each language would be a new dependency for each. Counting braces would lose every function
+  below a missing one, and a file that is being worked on has those.
+- The functions are those of the last commit, because `git log -L` counts lines there. While a file has
+  changes, a function can be on another line on disk than the page says.
+- A function inside another one is not listed. Its changes are changes of the outer one.
+- The commits and the functions are asked for at the same time, and the page shows as soon as it has its
+  commits. Functions that are not there yet are looked for in a thread of their own.
+- As long as nobody knows whether there are functions, the page has the newest commits and, if there are
+  more, the line `Loading…`. The row `all n commits ›` comes with the functions. Without functions the other
+  commits follow instead. In both cases rows are only added below, so the selected row stays where it is.
+  The other order, all commits first and then the cut, would take rows away from under the selection.
+- `CHANGES` comes from the overview, which every refresh reads anyway. The page starts no program for it,
+  and its row is always that of the first screen.
+- If a path is deleted in the index and still there as an untracked file, the first screen has two rows for
+  it. The page has one, that of the file on disk.
+- Two functions of the same name have the same row but for the line. The selection finds its row by the name
+  and by how many functions of that name are above it.
+- `y` on a function copies `path:line`, as on a line of a diff.
+- hiroen keeps the functions of each version of a file it has read, by the name git has for the content. A
+  refresh then costs one more read of the tree and no search. A person who leaves a long file and opens it
+  again waits for the search that is still running and does not start a second one.
+- The search counts in the CPU time of a refresh that runs beside it, as the coloring of a diff does. By the
+  rule of 100 times the CPU time, one of 0.4 s lets the next refresh wait 40 seconds. This follows from the
+  code and was not measured. `r` reads at once.
+- In a file above 512 KiB hiroen looks for no functions. The time follows the amount of text. This much took
+  0.8 s in Rust and 3.7 s in TypeScript, and has 10,000 lines or more.
+
+### What the functions cost
+
+Measured on 2027-01-01 on an Apple M2 with git 2.56.1, in two repositories made for it with `git
+fast-import`. Both have 5,166 commits, 83 of them merges, and two Rust files with 502 and 100 commits.
+`cargo bench --bench latency -- <path> <file> <function>`, 20 runs, 120 columns and 40 rows, load average 5
+to 10, from the key to the frame that has the answer, median and max:
+
+| | 2,400 files, 1,000 lines | 2,400 files, 8,000 lines | 20,000 files, 1,000 lines | 20,000 files, 8,000 lines |
+|---|---|---|---|---|
+| `→` on the file, to its commits | 93 and 131 ms | 83 and 92 ms | 107 and 286 ms | 84 and 95 ms |
+| the same key, to its functions | 144 and 212 ms | 638 and 661 ms | 146 and 337 ms | 640 and 669 ms |
+| `↓` between the two | 0.1 and 0.2 ms | 0.2 and 0.2 ms | 0.1 and 0.3 ms | 0.1 and 0.2 ms |
+| `→` on a function, to its commits | 110 and 142 ms | 108 and 115 ms | 113 and 152 ms | 113 and 122 ms |
+| `→` on its newest commit | 26 and 27 ms | 75 and 80 ms | 26 and 33 ms | 96 and 104 ms |
+
+Only the 286 ms are above the 200 that the commits of a file may take. In 40 more runs of that column the
+longest took 120.
+
+So the functions came 39 to 51 ms after the commits in a file of 1,000 lines, and 555 to 556 ms after them in
+one of 8,000. That is the time of the search for functions: without the screen, the answer alone took 584 ms
+for the 8,000 lines the first time, and 13 ms when the version was known. The search runs on one core. The
+language matters. On public sources 8,000 lines took 0.34 s in Go, 0.43 in Rust, 0.49 in Python, 0.86 in C++
+and 1.9 in TypeScript (median of 5 runs).
+
+The page of a function is the time of `git log -L`, which walks all commits. Alone it took 108 ms, at most 117
+(100 runs). It runs twice at the same time, once for the list and once for the patches, and the patches add 5
+ms. A function that was written in the middle of 8,000 lines and then got two other first lines and another
+name took 131 ms, at most 219 (21 runs, answer alone). Where the first line of a function is not unique among
+the lines that git follows, or lost, each commit takes 14 ms more. In a repository of 6,500 commits that made
+2 of 64 functions slower than 200 ms. The slowest has two others of its name right above it: 414 ms, at most
+460 (21 runs, answer alone). A merge that git has no patch for took 35 ms, at most 120 (11 runs, answer alone).
+
+### How well they are found
+
+On 2026-12-31, and on 2027-01-01 for TypeScript, against the parsers of Neovim (tree-sitter), on public
+sources. "Also listed" are rows that the parser does not call a function: declarations without a body, macros,
+and keys of a table that hold a function.
+
+| Language | Functions | Found | Also listed | Same last line |
+|---|---|---|---|---|
+| Rust | 1952 | 100% | 279 | 99.1% |
+| Python | 4380 | 100% | 0 | 100% |
+| Lua | 1768 | 99.9% | 57 | 100% |
+| Go | 1128 | 99.8% | 38 | 100% |
+| TypeScript | 889 | 95.3% | 337 | 97.3% |
+| JavaScript | 1086 | 92.5% | 109 | 100% |
+| C | 343 | 99.4% | 144 | 100% |
+| C++ (`.cpp`) | 1116 | 97.9% | 69 | 99.9% |
+| C++ (`.cc`) | 413 | 50.1% | 2 | 99.0% |
+
+What was missing in the samples: in Go functions with type parameters, in JavaScript methods with a `#` or a
+computed name, in the `.cc` files the tests of a framework whose names are the arguments of a macro. Of the 42
+in TypeScript 16 were a `constructor` and 5 had a computed name. 18 were inside a function that hiroen lists
+and the parser does not call one, such as `const make = wrap(function* () {…})`. The `init` of a Swift type is
+not listed either. Without indentation, as in some generated files, a function ends at its first line.
+
+## The history of a function
+
+- It comes from `git log -L`, which follows the lines of the last commit back, past renames of the file. A
+  commit that only moved the function or changed its neighbor is not there.
+- git follows lines and not names. So the history goes on past an earlier name of the function, and also past
+  the commit that added it: if something else was in its place, git goes on with the commits about that. In
+  three repositories this was so for 89 of 1,021 functions.
+- hiroen ends the history with the commit that added the function, on each branch on its own. It goes from
+  child to parent among the commits that git lists (`--parents`), and looks for the function in the lines that
+  git follows there. If the child kept the first line, that is it. If not, it is the function that an open
+  page would follow to the later one, by the rule below, with another first line or another name. If there is
+  none, the child has added it. If that one is still there under its own name, the later one was split off
+  from it and is new as well. Of several with one name, the old one goes on in the one that has most of its
+  lines.
+- Only those few lines are searched, read as if they stood where the function is now, or else a method would
+  not be found as one. A search through each old version would take 0.06 s for every 1,000 lines. Where the
+  first line has changed, both versions of the file are also compared line by line, which takes about 14 ms.
+- git can lose the first lines of a function in a commit that rewrote them. Then hiroen looks for the one with
+  the name above the lines that git follows.
+- This was checked against a slow way that searches every version as a whole, with 680 functions of four
+  repositories. Where the two differed and the code was read, the quick way was right.
+- After a commit that changed a function together with its neighbors, such as a new indentation of the whole
+  file, git follows all of them. hiroen finds the function among them, leaves out the commits that changed only
+  another one, and cuts the diff to the function. In one repository of plugin lists this was so for 23 of 269
+  commits.
+- These cases remain:
+  - The history ends where the function was moved from another place or another file, and where one commit
+    renamed it and rewrote half of it or more.
+  - If git takes the first line of a new function for that of another one with the same words, the history
+    goes on with that of the other one.
+  - Where git has lost lines of a function, older diffs show only a part of it. That was so for 41 of 1,369
+    diffs. Commits that changed only the lost lines are missing.
+  - A merge that changed only a neighbor can be in the list, and its diff says `No differences`. git has no
+    patch for a merge here, so the list cannot know it.
+  - The commit that added a function can show removed lines of what stood in its place, such as another
+    function. They are a part of what the commit did there.
+  - If the patch of the first commit alone is longer than 8 MiB, the list is that of git.
+- One commit opens as the patch that `git log -L` has for it: the whole function, with what changed. In a
+  long function the first change can be below the screen. On a screen of 24 lines that was so for 76 of
+  1,062 diffs in three repositories. Then the diff opens with the first changed line selected
+  and three lines of the function above it, as many as every other diff shows around a change. The change
+  itself is below them and can be read at once. Only the first answer does this, so neither colors nor a
+  refresh move the page later.
+- `git log -L` lists a merge if the function in it differs from that of every parent, and prints no patch
+  for it. hiroen then takes the patch of the merge against its first parent, as it does everywhere, and cuts
+  it to the lines that the function had there. To find these it starts from the next newer commit that
+  changed the function, because git says where the function was before that one. In a public C repository
+  with 464 such merges, 461 showed the changed lines that git shows when the merge is made an ordinary
+  commit.
+- From 2.54 on, `git log -L` runs the text conversions of the configuration. The options that close this for
+  every other patch close it here too, and the hostile repository of the tests has a function to show it.
+- An open page has to find its function again after a new commit. A name is not enough, since two types can
+  both have a `new`, and neither is the number among those of the same name: with another `new` above, the
+  page would go over to a different function without a word. So the page remembers the version of the file
+  in which it saw the function, and the lines there. In that version nothing else is on those lines. In a
+  newer one hiroen looks for the function:
+  1. If the name is there once in both versions, that is it.
+  2. Otherwise the lines are followed through the difference of the two versions. The function they lead to
+     is the one if it has the same name, or if it has more than half of the lines, which is a renaming.
+  3. Otherwise it is gone. The page keeps its rows, and the footer says so until a refresh finds it again.
+- One mistake is known: a short function that is deleted beside another one with much the same lines can
+  lead to that one. In the 6,144 steps of this repository's own history it happened once, with a test of 7
+  lines of which 4 were a common start.
 
 ## Where hiroen differs from the HTML mock
 

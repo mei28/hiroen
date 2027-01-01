@@ -40,7 +40,7 @@ These are the standard keys. The [configuration](#configuration) can change them
 | `Tab`, `Shift-Tab` | Next, previous heading or hunk |
 | `PageUp`, `PageDown`, `Space` | One screen up or down |
 | `g`, `G` | First, last row |
-| `y` | Copy the path of a file or worktree, `path:line` in a diff, the full SHA of a commit, or the name of a branch |
+| `y` | Copy the path of a file or worktree, `path:line` in a diff or of a function, the full SHA of a commit, or the name of a branch |
 | `r` | Read again now |
 | `/` | [Find](#finding-something) a file, a commit, a branch or a worktree |
 | `?` | Show every key that works now. `?` again leads back, and so do `←` and `Esc` |
@@ -64,14 +64,31 @@ On the first screen `/` looks through more than the page shows:
 - every commit of the current branch, by title, body and author, and by the start of its SHA
 - every branch by name, and every worktree by branch and path
 
-On any other page it looks through the rows of that page. A diff has no search.
+On any other page it looks through the rows of that page, and on the page of a file through all of its commits,
+also where the page shows only the newest. A diff has no search.
 
 While you type, every character is text, `q` and `?` included. The arrows, `Enter`, `Tab` and keys with
 `Ctrl` do what they do elsewhere. After `→` on a result, `←` leads back to the same text and row. `Esc` ends
 the search and stays on the selected row if the page has it.
 
-A file opens on a page of its own. It lists the commits that changed the file, also under earlier names.
-`→` on a commit shows what it changed in that file alone.
+### One file, one function
+
+`→` on a file that `/` has found opens a page about that file alone. It lists, from top to bottom:
+
+- under `CHANGES`, what is not committed yet, if there is something
+- under `COMMITS`, the commits that changed the file, also under earlier names. With functions below them the page
+  has only the newest, as many as the first screen, and a row that opens all
+- under `FUNCTIONS`, those of the last commit, each with its first line there. A function inside another one is not
+  listed
+
+`→` on a commit shows what it changed in that file. `→` on a function lists the commits that changed the function,
+and there a commit shows what it did to that function alone. If the first change is below the screen, the diff
+opens with that line selected and three lines above it, and `g` leads to the start of the function.
+
+The functions can come a moment after the commits. hiroen finds them with the definitions that color a diff and by
+indentation, not with a parser for each language. It knows those of Rust, Python, Lua, TypeScript, JavaScript, Go,
+C, C++ and shell scripts, among others. For a language where it finds none, the page has no such heading and lists
+all commits.
 
 ## Installation
 
@@ -212,8 +229,8 @@ that the file sets with a name or a number also shows where hiroen [mixes none](
 
 ### Commits and refresh
 
-`commits` is the number of commits on the first screen, from 1 to 100. The row below them opens the whole
-history.
+`commits` is the number of commits on the first screen and on the page of a file that has functions, from 1 to
+100. The row below them opens the whole history.
 
 `interval` is the time between two refreshes in whole seconds, from 1 to 3600. hiroen waits at least this
 long, and longer where that keeps it near 1% of one core, whatever the file says. [Refresh](#refresh) has
@@ -380,6 +397,18 @@ The film at the top was recorded in a theme with few colors. This is the first s
 - The history of a file ends where the file began as a copy of another one. It leaves out a merge that brings a
   new name from another branch and changes the file as well. git older than 2.56 also leaves out edits that
   another branch made under the old name after the rename.
+- The functions of a file are those of its last commit. While the file has changes, a function can be on another
+  line on disk. hiroen looks for none in a file above 512 KiB.
+- Some functions are not found, such as a Go function with type parameters, the `constructor` of a TypeScript
+  class, or a Swift `init`. The table in [docs/decisions.md](docs/decisions.md#how-well-they-are-found) says how
+  many. In code without indentation a function ends at its first line.
+- The history of a function ends where the function was moved from another place or another file, and where one
+  commit renamed it and rewrote half of it or more. If git takes its first line for that of another function
+  with the same words, its history goes on with that of the other one.
+- git can lose the first or the last lines of a function in a commit that rewrote them. Older diffs then show only
+  a part of the function.
+- A merge that changed only a neighbor of a function can be in its history. Its diff then says `No differences`. The
+  commit that added the function can show removed lines of what stood in its place, such as another function.
 - A repository that is only found through `GIT_DIR` does not open. hiroen drops the inherited `GIT_`
   variables that could redirect git or make it write a trace.
 - A repository whose `core.worktree` names a folder below the one that holds `.git` shows git's error.

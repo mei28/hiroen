@@ -370,6 +370,24 @@ pub(super) fn paths(output: &[u8]) -> Result<Vec<RepoPath>, Malformed> {
     Ok(paths)
 }
 
+/// The files of `git ls-tree -z`, each with the object name of its content. A folder, a symbolic link
+/// and a submodule are none.
+pub(super) fn tree_files(output: &[u8]) -> Result<Vec<(RepoPath, Sha)>, Malformed> {
+    let mut fields = Fields::new(output);
+    let mut files = Vec::new();
+    while !fields.is_empty() {
+        let entry = fields.next()?;
+        // `<mode> <type> <object> TAB <path>`
+        let tab = entry.iter().position(|&byte| byte == b'\t');
+        let (entry, name) = entry.split_at(tab.ok_or_else(|| malformed(entry))?);
+        let [mode, _, object] = columns(entry)?;
+        if mode.starts_with(b"100") {
+            files.push((path(&name[1..]), Sha::new(text(object))));
+        }
+    }
+    Ok(files)
+}
+
 /// Commits without their refs, which git log does not know as exactly as for-each-ref does.
 pub(super) fn commits(output: &[u8]) -> Result<Vec<Commit>, Malformed> {
     let mut fields = Fields::new(output);
@@ -384,7 +402,7 @@ fn commit(fields: &mut Fields) -> Result<Commit, Malformed> {
     Ok(Commit {
         sha: fields.sha()?,
         short: fields.text()?,
-        parents: fields.text()?.split_whitespace().map(Sha::new).collect(),
+        parents: parents(fields)?,
         author: fields.text()?,
         time: number::<Timestamp>(fields.next()?)?,
         refs: Vec::new(),
@@ -448,6 +466,53 @@ fn logged_file(fields: &mut Fields) -> Result<LoggedFile, Malformed> {
         path: fields.path()?,
         source,
     })
+}
+
+/// A commit of `git log --patch`.
+pub(super) struct PatchOf<'a> {
+    pub(super) commit: Sha,
+    pub(super) parents: Vec<Sha>,
+    /// As git printed it. Empty lines can stand around it.
+    pub(super) patch: &'a [u8],
+}
+
+impl PatchOf<'_> {
+    /// What the patch calls the file. None if git wrote the name in quotes, as it does with a few
+    /// characters since 2.54, or if there is no patch.
+    pub(super) fn path(&self) -> Option<RepoPath> {
+        let after = |text: &[u8], mark: &[u8]| {
+            let start = text.windows(mark.len()).position(|bytes| bytes == mark)?;
+            Some(start + mark.len())
+        };
+        let name = &self.patch[after(self.patch, b"\n+++ b/")?..];
+        let hunk = b"\n@@ -";
+        let name = &name[..after(name, hunk)? - hunk.len()];
+        // git marks the end of a name with a space in it.
+        Some(path(name.strip_suffix(b"\t").unwrap_or(name)))
+    }
+}
+
+/// Each commit starts with a line of its own: NUL, its name, NUL, its parents, NUL.
+pub(super) fn commits_with_patches(output: &[u8]) -> Result<Vec<PatchOf<'_>>, Malformed> {
+    let mut commits = Vec::new();
+    let mut rest = output;
+    while !rest.is_empty() {
+        let start = rest.strip_prefix(b"\0").ok_or_else(|| malformed(rest))?;
+        let next = start.windows(2).position(|bytes| bytes == b"\n\0");
+        let (commit, others) = start.split_at(next.map_or(start.len(), |newline| newline + 1));
+        let mut fields = Fields::new(commit);
+        commits.push(PatchOf {
+            commit: fields.sha()?,
+            parents: parents(&mut fields)?,
+            patch: fields.rest,
+        });
+        rest = others;
+    }
+    Ok(commits)
+}
+
+fn parents(fields: &mut Fields) -> Result<Vec<Sha>, Malformed> {
+    Ok(fields.text()?.split_whitespace().map(Sha::new).collect())
 }
 
 /// One commit and its files.

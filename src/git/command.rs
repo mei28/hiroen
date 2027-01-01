@@ -3,6 +3,7 @@
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Read as _},
+    ops::RangeInclusive,
     path::Path,
     process::{Child, Command, Stdio},
     thread,
@@ -46,6 +47,29 @@ pub(super) enum Read<'a> {
         tip: &'a Sha,
         path: &'a RepoPath,
     },
+    /// The commits of `tip` that changed these lines of a file, past its renames and up to the one that
+    /// added them. Not those that only moved them.
+    LinesLog {
+        tip: &'a Sha,
+        path: &'a RepoPath,
+        lines: &'a RangeInclusive<u32>,
+    },
+    /// The same commits, each with its parents among them and with what it did to the lines. git has no
+    /// patch for a merge here.
+    LinesPast {
+        tip: &'a Sha,
+        path: &'a RepoPath,
+        lines: &'a RangeInclusive<u32>,
+    },
+    /// Some of these commits, each with its own parents and with what it did to the lines. `skip` leaves
+    /// out the newest. git has no patch for a merge here.
+    LinesPatches {
+        tip: &'a Sha,
+        path: &'a RepoPath,
+        lines: &'a RangeInclusive<u32>,
+        skip: usize,
+        count: usize,
+    },
     CommitCount {
         tip: &'a Sha,
     },
@@ -66,6 +90,12 @@ pub(super) enum Read<'a> {
         commit: &'a Sha,
         paths: &'a [&'a RepoPath],
     },
+    /// As [`Read::CommitPatch`], with `around` lines of the file on both sides of each change.
+    TextPatch {
+        commit: &'a Sha,
+        paths: &'a [&'a RepoPath],
+        around: u32,
+    },
     /// The commits both descend from.
     MergeBases(&'a Sha, &'a Sha),
     FilesBetween {
@@ -81,6 +111,13 @@ pub(super) enum Read<'a> {
         since: Since<'a>,
         paths: &'a [&'a RepoPath],
     },
+    /// The entries of a commit that have one of these names. Without a name it would list them all.
+    TreeEntries {
+        commit: &'a Sha,
+        paths: &'a [&'a RepoPath],
+    },
+    /// The content of a file, by its object name.
+    FileContent(&'a Sha),
     /// The name of the tree without a file. It depends on the hash the repository uses.
     EmptyTree,
     /// What git would call the content of these files.
@@ -162,6 +199,10 @@ const DIFF_OPTIONS: [&str; 8] = [
 
 const PATCH_OPTIONS: [&str; 3] = ["--patch", "--unified=3", "--inter-hunk-context=0"];
 
+/// A function is text, also in a file that the attributes call binary. git before 2.54 ignored them
+/// where it is asked for lines.
+const AS_TEXT: &str = "--text";
+
 /// `git show` compares a merge with all parents at once, and a root commit with nothing only
 /// when the configuration says so.
 const COMMIT_OPTIONS: [&str; 2] = ["--diff-merges=first-parent", "--root"];
@@ -170,6 +211,9 @@ const LIST_FILES: [&str; 3] = ["--raw", "--numstat", "-z"];
 
 /// One [`crate::model::Commit`] without its refs. `-z` ends each with a NUL of its own.
 const COMMIT_FORMAT: &str = "--format=tformat:%H%x00%h%x00%P%x00%an%x00%ct%x00%s%x00%b";
+
+/// A commit and its parents before its patch. No line of a patch starts with NUL.
+const PATCH_FORMAT: &str = "--format=%x00%H%x00%P%x00";
 
 const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00\
      %(committerdate:unix)%00%(contents:subject)%00";
@@ -246,6 +290,40 @@ impl Read<'_> {
                 names(&[path]),
             ]
             .concat(),
+            // git lists branch by branch otherwise, and not by date as it does without `-L`.
+            Read::LinesLog { tip, path, lines } => [
+                words(["log", "-z", COMMIT_FORMAT]),
+                words(DIFF_OPTIONS),
+                words(["--no-patch", "--date-order"]),
+                vec![lines_of(path, lines)],
+                words(["--end-of-options", tip.as_str(), "--"]),
+            ]
+            .concat(),
+            Read::LinesPast { tip, path, lines } => [
+                words(["log", "--parents", PATCH_FORMAT]),
+                words(DIFF_OPTIONS),
+                words(PATCH_OPTIONS),
+                words([AS_TEXT, "--date-order"]),
+                vec![lines_of(path, lines)],
+                words(["--end-of-options", tip.as_str(), "--"]),
+            ]
+            .concat(),
+            Read::LinesPatches {
+                tip,
+                path,
+                lines,
+                skip,
+                count,
+            } => [
+                words(["log", PATCH_FORMAT]),
+                words(DIFF_OPTIONS),
+                words(PATCH_OPTIONS),
+                words([AS_TEXT, "--date-order"]),
+                words([&format!("--skip={skip}"), &format!("--max-count={count}")]),
+                vec![lines_of(path, lines)],
+                words(["--end-of-options", tip.as_str(), "--"]),
+            ]
+            .concat(),
             Read::CommitCount { tip } => words([
                 "rev-list",
                 "--count",
@@ -291,6 +369,20 @@ impl Read<'_> {
                 names(paths),
             ]
             .concat(),
+            Read::TextPatch {
+                commit,
+                paths,
+                around,
+            } => [
+                words(["show", "--format="]),
+                words(COMMIT_OPTIONS),
+                words(DIFF_OPTIONS),
+                words(PATCH_OPTIONS),
+                words([AS_TEXT, &format!("--unified={around}")]),
+                words(["--end-of-options", commit.as_str(), "--"]),
+                names(paths),
+            ]
+            .concat(),
             // `git merge-base` fails when there is none. This prints nothing for it.
             Read::MergeBases(one, other) => words([
                 "rev-parse",
@@ -301,6 +393,14 @@ impl Read<'_> {
                 diff(PATCH_OPTIONS, &[old.as_str(), new.as_str()], paths)
             }
             Read::WorkTreePatch { since, paths } => diff(PATCH_OPTIONS, &[since.revision()], paths),
+            // It takes `--` for a name after `--end-of-options`.
+            Read::TreeEntries { commit, paths } => [
+                words(["ls-tree", "-z", commit.as_str(), "--"]),
+                names(paths),
+            ]
+            .concat(),
+            // Runs no filter and no textconv unless it is told to.
+            Read::FileContent(object) => words(["cat-file", "blob", object.as_str()]),
             Read::EmptyTree => words(["hash-object", "-t", "tree", "--stdin"]),
             Read::ContentNames { paths } => [words(["hash-object", "--"]), names(paths)].concat(),
         }
@@ -335,6 +435,13 @@ fn diff<const N: usize>(
         names(paths),
     ]
     .concat()
+}
+
+/// `-L<first>,<last>:<path>`. git takes everything after the first colon for the name.
+fn lines_of(path: &RepoPath, lines: &RangeInclusive<u32>) -> OsString {
+    let mut option = OsString::from(format!("-L{},{}:", lines.start(), lines.end()));
+    option.push(path.as_os_str());
+    option
 }
 
 fn words<const N: usize>(words: [&str; N]) -> Vec<OsString> {

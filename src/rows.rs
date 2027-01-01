@@ -1,10 +1,11 @@
 //! Answers to rows: what each page shows.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fmt::Display,
     path::{Path, PathBuf},
     rc::Rc,
+    slice,
 };
 
 use crate::{
@@ -12,9 +13,9 @@ use crate::{
     keys::Group,
     model::{
         Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail, Contents,
-        DiffRange, DiffTarget, Divergence, FileCommit, Head, LineKind, Lineage, Overview, Patch,
-        PatchLine, Query, RefLabel, RepoPath, Sha, Standing, SyntaxSpans, Timestamp, Worktree,
-        WorktreeDetail, WorktreeState,
+        DiffRange, DiffTarget, Divergence, FileCommit, Function, FunctionDetail, Head, LineKind,
+        Lineage, Overview, Patch, PatchLine, Query, RefLabel, RepoPath, SeenFunction, Sha,
+        Standing, SyntaxSpans, Timestamp, Worktree, WorktreeDetail, WorktreeState,
     },
     search::Known,
     text,
@@ -90,6 +91,12 @@ pub enum RowId {
     },
     Commit(Sha),
     AllCommits,
+    /// `nth` counts those of the same name above it in the file. Its lines change with every edit
+    /// further up.
+    Function {
+        name: String,
+        nth: usize,
+    },
     Branch(String),
     Worktree(PathBuf),
     /// A diff line, by the old side, because an edit moves only the new side. `added` counts
@@ -126,7 +133,9 @@ impl FileList {
         match range {
             DiffRange::Uncommitted { .. } => Self::Uncommitted,
             DiffRange::Untracked { .. } => Self::Untracked,
-            DiffRange::Commit(_) | DiffRange::Between { .. } => Self::Committed,
+            DiffRange::Commit(_) | DiffRange::Between { .. } | DiffRange::Function { .. } => {
+                Self::Committed
+            }
         }
     }
 }
@@ -243,7 +252,11 @@ pub fn overview(overview: &Overview, home: Option<&Path>, now: Timestamp) -> Pag
     rows.push(Row::heading("COMMITS", Some(overview.commit_total)));
     rows.extend(overview.recent.iter().map(|commit| commit_row(commit, now)));
     if overview.commit_total > 0 {
-        rows.push(all_commits_row(overview));
+        rows.push(all_commits_row(
+            overview.commit_total,
+            Query::History,
+            history_header(&overview.head),
+        ));
     }
 
     rows.push(Row::blank());
@@ -382,15 +395,13 @@ fn overview_header(overview: &Overview) -> Vec<Span> {
     header
 }
 
-fn all_commits_row(overview: &Overview) -> Row {
-    let total = count(overview.commit_total, "commit");
+/// Leads from the newest commits to a page with all of them.
+fn all_commits_row(total: usize, query: Query, header: Vec<Span>) -> Row {
+    let total = count(total, "commit");
     Row {
         kind: Kind::of(Item {
             id: RowId::AllCommits,
-            open: Some(Open::Page {
-                query: Query::History,
-                header: history_header(&overview.head),
-            }),
+            open: Some(Open::Page { query, header }),
             copy: None,
             known: None,
         }),
@@ -414,24 +425,194 @@ pub fn history(commits: &[Commit], now: Timestamp) -> Vec<Row> {
         .collect()
 }
 
-/// The commits of one file. Each opens what it did to the file, under the name the file had then.
-pub fn file(commits: &[FileCommit], now: Timestamp) -> Vec<Row> {
-    let mut rows = vec![Row::heading("COMMITS", Some(commits.len()))];
-    if commits.is_empty() {
-        rows.push(message(Role::Dim, "This file has no commit yet"));
+/// What is known about the functions of a file.
+#[derive(Default)]
+pub enum Functions {
+    /// git has not answered yet.
+    #[default]
+    Unknown,
+    /// git could not read them.
+    Failed,
+    /// Also if there are none.
+    Known(Vec<SeenFunction>),
+}
+
+/// What the page of a file is about, beside the overview.
+pub struct File<'a> {
+    pub path: &'a RepoPath,
+    pub committed_as: &'a RepoPath,
+    pub commits: &'a [FileCommit],
+    pub functions: &'a Functions,
+}
+
+pub struct FileRows {
+    pub shown: Vec<Row>,
+    /// With every commit, for a search.
+    pub everything: Vec<Row>,
+}
+
+/// The change of a file that is not committed, its commits and its functions. Above functions
+/// only the newest commits show, and a row that leads to all of them.
+pub fn file(
+    file: &File,
+    overview: Option<&Overview>,
+    recent_commits: usize,
+    now: Timestamp,
+) -> FileRows {
+    let changes = overview.map_or(vec![], |overview| {
+        let change = change_of(file.path, &overview.changes).map(slice::from_ref);
+        change.map_or(vec![], |change| change_rows(change, &overview.work_tree))
+    });
+    let mut commits = file_commits(file.commits, now);
+    let functions = match file.functions {
+        Functions::Known(functions) if !functions.is_empty() => function_rows(file, functions),
+        _ => vec![],
+    };
+    let heading = Row::heading("COMMITS", Some(commits.len()));
+    let everything = [&changes, slice::from_ref(&heading), &commits, &functions].concat();
+
+    let instead_of_older_ones = match file.functions {
+        _ if commits.is_empty() => vec![message(Role::Dim, "This file has no commit yet")],
+        Functions::Known(functions) if functions.is_empty() => vec![],
+        Functions::Unknown if commits.len() <= recent_commits => vec![],
+        // Functions would take the older ones away again, and with them maybe the selected one.
+        Functions::Unknown => loading(),
+        Functions::Known(_) | Functions::Failed => vec![all_commits_of(file)],
+    };
+    if !instead_of_older_ones.is_empty() {
+        commits.truncate(recent_commits);
+        commits.extend(instead_of_older_ones);
     }
-    rows.extend(commits.iter().map(|found| {
-        let diff = Open::Page {
-            query: Query::Diff(DiffTarget {
-                path: found.path.clone(),
-                old_path: found.old_path.clone(),
-                range: DiffRange::Commit(found.commit.sha.clone()),
-            }),
-            header: header(found.path.display(), vec![]),
+    commits.insert(0, heading);
+    FileRows {
+        shown: sections([changes, commits, functions]),
+        everything,
+    }
+}
+
+/// With a blank row between those that are not empty.
+fn sections(sections: impl IntoIterator<Item = Vec<Row>>) -> Vec<Row> {
+    let mut rows = vec![];
+    for section in sections.into_iter().filter(|section| !section.is_empty()) {
+        if !rows.is_empty() {
+            rows.push(Row::blank());
+        }
+        rows.extend(section);
+    }
+    rows
+}
+
+fn all_commits_of(file: &File) -> Row {
+    let query = Query::FileCommits {
+        path: file.path.clone(),
+        committed_as: file.committed_as.clone(),
+    };
+    let title = format!("COMMITS  {}", file.path.display());
+    all_commits_row(file.commits.len(), query, header(title, vec![]))
+}
+
+/// All functions of the file, below their heading.
+fn function_rows(file: &File, functions: &[SeenFunction]) -> Vec<Row> {
+    let mut rows = vec![Row::heading("FUNCTIONS", Some(functions.len()))];
+    let first_line = |seen: &SeenFunction| *seen.function.lines.start();
+    let largest = functions.iter().map(first_line).max();
+    let digits = largest.map_or(0, |line| line.to_string().len());
+    let mut above = HashMap::new();
+    rows.extend(functions.iter().map(|seen| {
+        let name = &seen.function.name;
+        let line = first_line(seen);
+        let same_name = above.entry(name).or_insert(0);
+        let nth = *same_name;
+        *same_name += 1;
+        let page = Open::Page {
+            query: Query::Function {
+                path: file.path.clone(),
+                committed_as: file.committed_as.clone(),
+                seen: seen.clone(),
+            },
+            header: function_header(&seen.function, file.path),
         };
-        commit_row_to(&found.commit, diff, now)
+        Row {
+            right: vec![Span::new(Role::Dim, format!("line {line:>digits$}"))],
+            kind: Kind::of(Item {
+                id: RowId::Function {
+                    name: name.clone(),
+                    nth,
+                },
+                open: Some(page),
+                copy: Some(format!("{}:{line}", file.path.display())),
+                known: Some(Known::by(&[name])),
+            }),
+            ..Row::text(vec![Span::new(Role::Plain, format!("    {name}"))])
+        }
     }));
     rows
+}
+
+/// The path comes last, because a narrow terminal cuts the end.
+fn function_header(function: &Function, path: &RepoPath) -> Vec<Span> {
+    let place = format!("line {}   {}", function.lines.start(), path.display());
+    header(
+        format!("FUNCTION  {}", function.name),
+        vec![Span::new(Role::Dim, place)],
+    )
+}
+
+/// The commits that changed a function. Each opens what it did to the function alone. `path` is
+/// the file as its page names it, which a rename that is not committed sets apart from the last
+/// commit.
+pub fn function(path: &RepoPath, detail: &FunctionDetail, now: Timestamp) -> Page {
+    let mut rows = vec![Row::heading("COMMITS", Some(detail.commits.len()))];
+    rows.extend(detail.commits.iter().map(|found| {
+        let commit = &found.commit;
+        let target = DiffTarget {
+            path: detail.path.clone(),
+            old_path: None,
+            range: DiffRange::Function {
+                tip: detail.tip.clone(),
+                lines: detail.function.lines.clone(),
+                commit: commit.sha.clone(),
+                nth: found.nth,
+                own_lines: found.own_lines.clone(),
+            },
+        };
+        commit_row_to(commit, diff_page(target, vec![]), now)
+    }));
+    Page {
+        header: function_header(&detail.function, path),
+        rows,
+    }
+}
+
+/// Also under another name, if the file was renamed since its page was opened. A file that is
+/// untracked and also deleted in the index comes second as untracked.
+fn change_of<'a>(path: &RepoPath, changes: &'a [ChangedFile]) -> Option<&'a ChangedFile> {
+    let now = changes.iter().rfind(|file| file.path == *path);
+    now.or_else(|| {
+        let mut changes = changes.iter();
+        changes.rfind(|file| file.old_path.as_ref() == Some(path))
+    })
+}
+
+/// The commits of one file. Each opens what it did to the file, under the name the file had then.
+pub fn file_commits(commits: &[FileCommit], now: Timestamp) -> Vec<Row> {
+    let row = |found: &FileCommit| {
+        let target = DiffTarget {
+            path: found.path.clone(),
+            old_path: found.old_path.clone(),
+            range: DiffRange::Commit(found.commit.sha.clone()),
+        };
+        commit_row_to(&found.commit, diff_page(target, vec![]), now)
+    };
+    commits.iter().map(row).collect()
+}
+
+/// `counts` stand in the header until the patch is there and has its own.
+fn diff_page(target: DiffTarget, counts: Vec<Span>) -> Open {
+    Open::Page {
+        header: header(target.path.display(), counts),
+        query: Query::Diff(target),
+    }
 }
 
 fn header(title: impl AsRef<str>, note: Vec<Span>) -> Vec<Span> {
@@ -783,14 +964,12 @@ fn file_row(file: &ChangedFile, range: DiffRange) -> Row {
     let open = if file.churn == Churn::NestedRepository {
         Open::Say("No diff: this is a separate repository".into())
     } else {
-        Open::Page {
-            query: Query::Diff(DiffTarget {
-                path: file.path.clone(),
-                old_path: file.old_path.clone(),
-                range,
-            }),
-            header: header(&path, churn(&file.churn)),
-        }
+        let target = DiffTarget {
+            path: file.path.clone(),
+            old_path: file.old_path.clone(),
+            range,
+        };
+        diff_page(target, churn(&file.churn))
     };
     Row {
         right: churn(&file.churn),

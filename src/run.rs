@@ -209,7 +209,9 @@ where
         let palette = Palette::default();
         let app = App::new(&setup.repository, setup.home, ui::body(screen.area()), now);
         let mut session = Self {
-            app: app.with_keys(&config.keys),
+            app: app
+                .with_keys(&config.keys)
+                .with_recent_commits(config.recent_commits),
             keys: config.keys,
             screen,
             parser: Parser::default(),
