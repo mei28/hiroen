@@ -204,7 +204,7 @@ fn file_in(top_level: &Path, function: Place, commit: &Sha) -> Result<FileVersio
     version_in(top_level, commit, &names)?.ok_or_else(|| no_file(commit))
 }
 
-fn no_file(commit: &Sha) -> GitError {
+pub(super) fn no_file(commit: &Sha) -> GitError {
     GitError::Unexpected {
         command: "ls-tree".to_owned(),
         detail: format!("the file of the function is not in {}", commit.as_str()),
@@ -231,7 +231,10 @@ fn old_path(
 }
 
 /// Asks two things at the same time.
-fn both<A: Send, B>(one: impl FnOnce() -> A + Send, other: impl FnOnce() -> B) -> (A, B) {
+pub(super) fn both<A: Send, B>(
+    one: impl FnOnce() -> A + Send,
+    other: impl FnOnce() -> B,
+) -> (A, B) {
     thread::scope(|scope| {
         let one = scope.spawn(one);
         let other = other();

@@ -10,7 +10,7 @@ use super::{
     GitError, Repository, ask,
     command::Read,
     file_version::{FileVersion, content, version_in},
-    joined, lock, parse, past,
+    function_log, joined, lock, parse,
 };
 use crate::{
     functions::{self, Outline},
@@ -94,13 +94,8 @@ pub(super) fn history(
         };
         follow(repository, &seen.function, &old, &file)?.ok_or_else(gone)?
     };
-    let log = Read::LinesLog {
-        tip,
-        path: &file.path,
-        lines: &function.lines,
-    };
     Ok(FunctionDetail {
-        commits: past::commits(top_level, &refs, log)?,
+        commits: function_log::read(repository, &refs, tip, &file, &function)?,
         tip: tip.clone(),
         path: file.path,
         function,

@@ -259,16 +259,26 @@ pub fn function(name: &str, first: u32, last: u32) -> Function {
     }
 }
 
-/// A function that three commits changed.
+/// A function that three commits changed. git lists another one between the last two.
 pub fn function_detail() -> FunctionDetail {
+    let changed = |nth, commit| FunctionCommit { commit, nth };
     FunctionDetail {
         tip: sha("c710ad5"),
         path: RepoPath::new(".config/rex/float.lua"),
         function: function("toggle", 35, 60),
         commits: vec![
-            commit("5183bda", 2 * HOUR, "feat(rex): float over the window"),
-            commit("7f9ccd2", 3 * HOUR, "refactor(rex): move the float toggle"),
-            commit("1d0cf2a", 30 * DAY, "feat(rex): toggle one window"),
+            changed(
+                0,
+                commit("5183bda", 2 * HOUR, "feat(rex): float over the window"),
+            ),
+            changed(
+                1,
+                commit("7f9ccd2", 3 * HOUR, "refactor(rex): move the float toggle"),
+            ),
+            changed(
+                3,
+                commit("1d0cf2a", 30 * DAY, "feat(rex): toggle one window"),
+            ),
         ],
     }
 }

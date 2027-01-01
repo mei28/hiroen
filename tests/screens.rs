@@ -15,9 +15,9 @@ use hiroen::{
     git::GitError,
     keys::{Key, Keys},
     model::{
-        Answer, ChangeKind, ChangedFile, Churn, DiffRange, DiffTarget, FileCommit, Head, LineKind,
-        Lineage, Overview, Patch, Query, RepoPath, SeenFunction, Standing, Syntax, SyntaxSpans,
-        Worktree, WorktreeState,
+        Answer, ChangeKind, ChangedFile, Churn, DiffRange, DiffTarget, FileCommit, FunctionCommit,
+        Head, LineKind, Lineage, Overview, Patch, Query, RepoPath, SeenFunction, Standing, Syntax,
+        SyntaxSpans, Worktree, WorktreeState,
     },
     theme::Tint,
 };
@@ -3525,7 +3525,7 @@ fn a_commit_of_a_function_opens_what_it_did_to_the_function() {
     let mut session = open_a_function(world, 100, 30);
     let header = "  dotfiles › FUNCTION  toggle   line 35   .config/rex/float.lua";
     assert_eq!(session.lines()[0], header, "as on the page of the file");
-    for (nth, commit) in ["5183bda", "7f9ccd2", "1d0cf2a"].into_iter().enumerate() {
+    for (nth, commit) in [(0, "5183bda"), (1, "7f9ccd2"), (3, "1d0cf2a")] {
         let target = DiffTarget {
             path: RepoPath::new("old.lua"),
             old_path: None,
@@ -3570,8 +3570,11 @@ fn a_refresh_follows_the_function_that_is_open() {
     let detail = session.world.function.as_mut().unwrap();
     detail.tip = sha("abcdef0");
     detail.function = function("switch", 41, 66);
-    let new = commit("abcdef0", MINUTE, "refactor(rex): call it a switch");
-    detail.commits.insert(0, new);
+    for found in &mut detail.commits {
+        found.nth += 1;
+    }
+    let commit = commit("abcdef0", MINUTE, "refactor(rex): call it a switch");
+    detail.commits.insert(0, FunctionCommit { commit, nth: 0 });
     session.refresh();
     let lines = session.lines();
     assert_eq!(
@@ -3628,7 +3631,7 @@ fn a_narrow_window_keeps_the_name_and_the_line_of_a_function() {
     let mut world = with_functions(12);
     world.functions.as_mut().unwrap()[1].function.name = "縁側を開く".into();
     world.function.as_mut().unwrap().function.name = "縁側を開く".into();
-    world.function.as_mut().unwrap().commits[0].subject = "広縁を開け閉めする".into();
+    world.function.as_mut().unwrap().commits[0].commit.subject = "広縁を開け閉めする".into();
     let mut session = open_a_function(world, 50, 30);
     let lines = session.lines();
     assert_eq!(lines[0], "  dotfiles › FUNCTION  縁側を開く   line 35   .…");

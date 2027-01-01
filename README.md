@@ -401,7 +401,11 @@ The film at the top was recorded in a theme with few colors. This is the first s
 - Some functions are not found, such as a Go function with type parameters, the `constructor` of a TypeScript
   class, or a Swift `init`. The table in [docs/decisions.md](docs/decisions.md#how-well-they-are-found) says how
   many. In code without indentation a function ends at its first line.
-- The history of a function ends where the function was moved from another place or another file.
+- The history of a function ends where the function was moved from another place or another file, and where one
+  commit renamed it and rewrote half of it or more. If it was written in the place of another one with the same
+  first line, its history goes on with that of the other one.
+- git can lose the first or the last lines of a function in a commit that rewrote them. Older diffs then show only
+  a part of the function.
 - A repository that is only found through `GIT_DIR` does not open. hiroen drops the inherited `GIT_`
   variables that could redirect git or make it write a trace.
 - A repository whose `core.worktree` names a folder below the one that holds `.git` shows git's error.

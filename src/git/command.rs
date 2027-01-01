@@ -54,8 +54,15 @@ pub(super) enum Read<'a> {
         path: &'a RepoPath,
         lines: &'a RangeInclusive<u32>,
     },
-    /// Some of these commits, each with what it did to the lines. `skip` leaves out the newest. git has
-    /// no patch for a merge here.
+    /// The same commits, each with its parents among them and with what it did to the lines. git has no
+    /// patch for a merge here.
+    LinesPast {
+        tip: &'a Sha,
+        path: &'a RepoPath,
+        lines: &'a RangeInclusive<u32>,
+    },
+    /// Some of these commits, each with its own parents and with what it did to the lines. `skip` leaves
+    /// out the newest. git has no patch for a merge here.
     LinesPatches {
         tip: &'a Sha,
         path: &'a RepoPath,
@@ -205,6 +212,9 @@ const LIST_FILES: [&str; 3] = ["--raw", "--numstat", "-z"];
 /// One [`crate::model::Commit`] without its refs. `-z` ends each with a NUL of its own.
 const COMMIT_FORMAT: &str = "--format=tformat:%H%x00%h%x00%P%x00%an%x00%ct%x00%s%x00%b";
 
+/// A commit and its parents before its patch. No line of a patch starts with NUL.
+const PATCH_FORMAT: &str = "--format=%x00%H%x00%P%x00";
+
 const REF_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00\
      %(committerdate:unix)%00%(contents:subject)%00";
 
@@ -289,6 +299,15 @@ impl Read<'_> {
                 words(["--end-of-options", tip.as_str(), "--"]),
             ]
             .concat(),
+            Read::LinesPast { tip, path, lines } => [
+                words(["log", "--parents", PATCH_FORMAT]),
+                words(DIFF_OPTIONS),
+                words(PATCH_OPTIONS),
+                words([AS_TEXT, "--date-order"]),
+                vec![lines_of(path, lines)],
+                words(["--end-of-options", tip.as_str(), "--"]),
+            ]
+            .concat(),
             Read::LinesPatches {
                 tip,
                 path,
@@ -296,8 +315,7 @@ impl Read<'_> {
                 skip,
                 count,
             } => [
-                // No line of a patch starts with NUL.
-                words(["log", "--format=%x00%H%x00%P%x00"]),
+                words(["log", PATCH_FORMAT]),
                 words(DIFF_OPTIONS),
                 words(PATCH_OPTIONS),
                 words([AS_TEXT, "--date-order"]),

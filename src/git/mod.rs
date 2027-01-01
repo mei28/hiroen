@@ -8,6 +8,7 @@ mod diff;
 mod file;
 mod file_version;
 mod function_diff;
+mod function_log;
 mod functions;
 mod history;
 mod overview;

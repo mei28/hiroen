@@ -385,16 +385,15 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
                 }));
             }
             Ok(Answer::Function(detail)) => {
-                let commits = detail.commits.iter().enumerate();
-                left.extend(commits.map(|(nth, commit)| {
+                left.extend(detail.commits.iter().map(|found| {
                     Query::Diff(DiffTarget {
                         path: detail.path.clone(),
                         old_path: None,
                         range: DiffRange::Function {
                             tip: detail.tip.clone(),
                             lines: detail.function.lines.clone(),
-                            commit: commit.sha.clone(),
-                            nth,
+                            commit: found.commit.sha.clone(),
+                            nth: found.nth,
                         },
                     })
                 }));

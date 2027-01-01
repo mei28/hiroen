@@ -476,6 +476,22 @@ pub(super) struct PatchOf<'a> {
     pub(super) patch: &'a [u8],
 }
 
+impl PatchOf<'_> {
+    /// What the patch calls the file. None if git wrote the name in quotes, as it does with a few
+    /// characters since 2.54, or if there is no patch.
+    pub(super) fn path(&self) -> Option<RepoPath> {
+        let after = |text: &[u8], mark: &[u8]| {
+            let start = text.windows(mark.len()).position(|bytes| bytes == mark)?;
+            Some(start + mark.len())
+        };
+        let name = &self.patch[after(self.patch, b"\n+++ b/")?..];
+        let hunk = b"\n@@ -";
+        let name = &name[..after(name, hunk)? - hunk.len()];
+        // git marks the end of a name with a space in it.
+        Some(path(name.strip_suffix(b"\t").unwrap_or(name)))
+    }
+}
+
 /// Each commit starts with a line of its own: NUL, its name, NUL, its parents, NUL.
 pub(super) fn commits_with_patches(output: &[u8]) -> Result<Vec<PatchOf<'_>>, Malformed> {
     let mut commits = Vec::new();

@@ -147,8 +147,17 @@ pub struct FunctionDetail {
     /// The name of the file in `tip`.
     pub path: RepoPath,
     pub function: Function,
-    /// The commits that changed it, newest first.
-    pub commits: Vec<Commit>,
+    /// From the commit that added it to the last one that changed it, newest first.
+    pub commits: Vec<FunctionCommit>,
+}
+
+/// A commit that changed a function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionCommit {
+    pub commit: Commit,
+    /// Its place among the commits that git lists for the lines, from 0. Some of those are about what
+    /// was there before the function.
+    pub nth: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,7 +326,7 @@ pub enum DiffRange {
         tip: Sha,
         lines: RangeInclusive<u32>,
         commit: Sha,
-        /// The place of `commit` among those that changed the function, from 0.
+        /// As in [`FunctionCommit`].
         nth: usize,
     },
 }

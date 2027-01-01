@@ -395,10 +395,32 @@ not listed either. Without indentation, as in some generated files, a function e
 
 ## The history of a function
 
-- It comes from `git log -L`, which follows the lines of the last commit back, past renames of the file, to
-  the commit that added them. A commit that only moved the function or changed its neighbor is not there.
-- git follows lines and not names. The history goes on past an earlier name of the function. It ends where
-  the function was moved from another place or another file.
+- It comes from `git log -L`, which follows the lines of the last commit back, past renames of the file. A
+  commit that only moved the function or changed its neighbor is not there.
+- git follows lines and not names. So the history goes on past an earlier name of the function, and also past
+  the commit that added it: if something else was in its place, git goes on with the commits about that. In
+  three repositories this was so for 89 of 1,021 functions.
+- hiroen ends the history with the commit that added the function, on each branch on its own. It goes from
+  child to parent among the commits that git lists (`--parents`), and looks for the function in the lines that
+  git follows there. If its first line is there, that is it. If not, it is the function that an open page
+  would follow to the later one, by the rule below, with another first line or another name. If there is none,
+  the child has added it. If that one is still there under its own name, the later one was split off from it
+  and is new as well.
+- Only those few lines are searched, read as if they stood where the function is now, or else a method would
+  not be found as one. A search through each old version would take 0.06 s for every 1,000 lines. Where the
+  first line has changed, both versions of the file are also compared line by line, which takes about 14 ms.
+- git can lose the first lines of a function in a commit that rewrote them. Then hiroen looks for the one with
+  the name above the lines that git follows.
+- This was checked against a slow way that searches every version as a whole, with 745 functions of four
+  repositories. Where the two differed and the code was read, the quick way was right.
+- These cases remain:
+  - The history ends where the function was moved from another place or another file, and where one commit
+    renamed it and rewrote half of it or more.
+  - If a function was written in the place of another one with the same first line, its history goes on with
+    that of the other one. Nothing tells the two apart.
+  - Where git has lost lines of a function, older diffs show only a part of it. That was so for 37 of 1,252
+    diffs. Commits that changed only the lost lines are missing.
+  - If the patch of the first commit alone is longer than 8 MiB, the list is that of git.
 - One commit opens as the patch that `git log -L` has for it: the whole function, with what changed.
 - `git log -L` lists a merge if the function in it differs from that of every parent, and prints no patch
   for it. hiroen then takes the patch of the merge against its first parent, as it does everywhere, and cuts

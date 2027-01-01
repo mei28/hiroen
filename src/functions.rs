@@ -148,6 +148,60 @@ impl Surroundings {
     pub fn functions_in(&self, text: &str) -> Vec<Function> {
         Outline::read(self.0.clone(), text).functions
     }
+
+    /// Whether one of the lines names the same function.
+    pub fn is_named_in(&self, text: &str, named: Named) -> bool {
+        text.lines().any(|line| self.names(line, named))
+    }
+
+    /// The index of the line that names the same function, if this one starts above the line `inside` and
+    /// goes on there.
+    pub fn start_above(&self, lines: &[&str], inside: usize, named: Named) -> Option<usize> {
+        let mut above = lines[..inside].iter();
+        let first = above.rposition(|line| self.names(line, named))?;
+        let mut reader = self.0.clone();
+        let indent = reader.read(lines[first]).indent;
+        let goes_on = lines[first + 1..=inside].iter().all(|line| {
+            let line = reader.read(line);
+            match line.role {
+                Role::Blank | Role::Continued | Role::Aside => true,
+                Role::Inner => line.indent >= indent,
+                Role::End | Role::Other => line.indent > indent,
+            }
+        });
+        goes_on.then_some(first)
+    }
+
+    /// Reads only a line that starts with the same words, because a search through all lines can take
+    /// longer than a page may.
+    fn names(&self, line: &str, named: Named) -> bool {
+        let rest = line.trim_start().strip_prefix(named.start());
+        rest.is_some_and(|rest| !rest.starts_with(joins_words))
+            && self.0.clone().read(line).name.as_deref() == Some(named.name)
+    }
+}
+
+/// A function by its name and the line that gives it.
+#[derive(Clone, Copy)]
+pub struct Named<'a> {
+    pub name: &'a str,
+    pub line: &'a str,
+}
+
+impl<'a> Named<'a> {
+    /// The line up to the end of the name.
+    fn start(&self) -> &'a str {
+        let mut places = self.line.match_indices(self.name);
+        let is_whole = |&(start, _): &(usize, &str)| !self.line[..start].ends_with(joins_words);
+        let end = places
+            .find(is_whole)
+            .map_or(0, |(start, name)| start + name.len());
+        self.line[..end].trim_start()
+    }
+}
+
+fn joins_words(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
 }
 
 fn number(index: usize) -> u32 {
