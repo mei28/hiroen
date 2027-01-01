@@ -965,6 +965,23 @@ fn a_refresh_ends_even_if_its_page_was_closed() {
     assert!(!session.app.is_refreshing());
 }
 
+/// The selected row is on the last line of the screen, and the new one comes below it.
+#[test]
+fn a_refresh_brings_the_row_into_sight_that_is_new_below_the_selected_one() {
+    let mut session = Session::open(World::new(), 100, 14);
+    session.press(Last);
+    assert!(session.lines()[11].starts_with("▎     i13-herdrex-trial"));
+    let new = worktree("/home/mei/dotfiles/.bonsai/i14-new", "i14-new", 0, 1, DAY);
+    session.world.overview.worktrees.push(new);
+    session.refresh();
+    let lines = session.lines();
+    assert!(
+        lines[10].starts_with("▎     i13-herdrex-trial"),
+        "{lines:#?}"
+    );
+    assert!(lines[11].starts_with("      i14-new"), "{lines:#?}");
+}
+
 #[test]
 fn a_refresh_reloads_only_pages_whose_answer_can_change() {
     // The way to each page, and whether git may answer it differently the next time.
