@@ -5,6 +5,9 @@
 //! With a text after the path it times a search for it instead, and the page of the first file that
 //! is found: `cargo bench --bench latency -- ~/dotfiles nvim`. Each letter has to change a number in
 //! the headings, because that is how the end of a search shows on the screen.
+//!
+//! With the name of a function after that it times the page of the file instead, up to its functions,
+//! and the page of this function: `cargo bench --bench latency -- ~/dotfiles float.lua toggle`.
 
 #[path = "../tests/pty/mod.rs"]
 mod pty;
@@ -29,7 +32,10 @@ fn main() {
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
     println!("{} ({RUNS} runs, {ROWS} rows)", directory.display());
     if let Some(text) = arguments.next() {
-        return search(&directory, &text);
+        return match arguments.next() {
+            Some(function) => functions(&directory, &text, &function),
+            None => search(&directory, &text),
+        };
     }
 
     let mut open = Vec::new();
@@ -118,6 +124,61 @@ fn search(directory: &Path, text: &str) {
     }
     report("→ first file", into_file);
     report("← to the search", back);
+}
+
+/// The page of the first file that `text` finds, from the same key once to its commits and once to its
+/// functions, and a key pressed between the two. Then the page of `function` and its newest commit.
+fn functions(directory: &Path, text: &str, function: &str) {
+    let mut to_commits = Vec::new();
+    let mut to_functions = Vec::new();
+    let mut meanwhile = Vec::new();
+    let mut into_function = Vec::new();
+    let mut into_diff = Vec::new();
+    for _ in 0..RUNS {
+        let mut terminal = Terminal::open(directory, &[]);
+        terminal.wait_for("WORKTREES");
+        terminal.press(&format!("/{text}"));
+        terminal.wait_for("  FILES ");
+        terminal.settle(Duration::from_millis(300));
+        let pressed = Instant::now();
+        terminal.press(key::RIGHT);
+        let is_open = |screen: &str| screen.contains(" › ") && screen.contains("  COMMITS ");
+        to_commits.push(terminal.wait_until("the commits of a file", is_open) - pressed);
+        if !terminal.text().contains("  FUNCTIONS ") {
+            let before = terminal.selected();
+            let down = Instant::now();
+            terminal.press(key::DOWN);
+            let moved = terminal.wait_until("another selected row", |screen| {
+                let selected = screen.lines().find(|line| line.contains('▎'));
+                selected.is_some_and(|line| line.trim() != before)
+            });
+            if !terminal.text().contains("  FUNCTIONS ") {
+                meanwhile.push(moved - down);
+            }
+        }
+        to_functions.push(terminal.wait_for("  FUNCTIONS ") - pressed);
+
+        terminal.press(&format!("/{function}"));
+        terminal.wait_for(&format!("/{function}▏"));
+        terminal.settle(Duration::from_millis(50));
+        let pressed = Instant::now();
+        terminal.press(key::RIGHT);
+        into_function.push(
+            terminal.wait_until("the page of a function", |screen| {
+                screen.contains(" › FUNCTION  ") && screen.contains("  COMMITS ")
+            }) - pressed,
+        );
+        into_diff.push(time(&mut terminal, key::RIGHT, "@@"));
+        terminal.press("\x03");
+        terminal.wait_for_exit();
+    }
+    report("→ file, its commits", to_commits);
+    report("→ file, its functions", to_functions);
+    if !meanwhile.is_empty() {
+        report("↓ between the two", meanwhile);
+    }
+    report("→ function", into_function);
+    report("→ its newest commit", into_diff);
 }
 
 /// From the key to the rows it leaves. The letter itself can be on the screen before them.
