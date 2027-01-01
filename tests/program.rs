@@ -484,7 +484,7 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
     terminal.press(key::LEFT);
     terminal.wait_for("WORKTREES");
 
-    // A search, and from there a file, one of its commits, and a file without any.
+    // A search, and from there a file with all it leads to, and a file without a commit.
     terminal.press("/lib.rs");
     terminal.wait_for("FILES 1");
     for key in KEYS_THAT_ARE_NO_TEXT {
@@ -492,16 +492,38 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
     }
     terminal.press(key::RIGHT);
     terminal.wait_for("COMMITS 60");
+    terminal.wait_for("FUNCTIONS 2");
+    press_all(&mut terminal);
+    for (row, shown) in [
+        ("+1 −1", "let step = 61"),
+        ("feat: step 60", "let step = 60"),
+        ("all 60 commits", "feat: step 40"),
+    ] {
+        select(&mut terminal, row);
+        terminal.press(key::RIGHT);
+        terminal.wait_for(shown);
+        press_all(&mut terminal);
+        terminal.press(key::LEFT);
+        terminal.wait_for("FUNCTIONS 2");
+    }
+    terminal.press("/no such step");
+    terminal.wait_for("Nothing matches");
+    terminal.press(key::ESCAPE);
+    terminal.wait_for("COMMITS 60");
+
+    // A function and one of its commits.
+    select(&mut terminal, "paint");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("› FUNCTION  paint");
+    terminal.wait_for("COMMITS 60");
     press_all(&mut terminal);
     terminal.press(key::RIGHT);
     terminal.wait_for("let step = 60");
     press_all(&mut terminal);
     terminal.press(key::LEFT);
-    terminal.wait_for("COMMITS 60");
-    terminal.press("/no such step");
-    terminal.wait_for("Nothing matches");
-    terminal.press(key::ESCAPE);
-    terminal.wait_for("COMMITS 60");
+    terminal.wait_for("› FUNCTION  paint");
+    terminal.press(key::LEFT);
+    terminal.wait_for("FUNCTIONS 2");
     terminal.press(key::LEFT);
     terminal.wait_for("/lib.rs▏");
     terminal.press(&"\x7f".repeat(6));
