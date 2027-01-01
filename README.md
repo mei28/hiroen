@@ -82,7 +82,8 @@ the search and stays on the selected row if the page has it.
   listed
 
 `→` on a commit shows what it changed in that file. `→` on a function lists the commits that changed the function,
-and there a commit shows what it did to that function alone.
+and there a commit shows what it did to that function alone. If the first change is below the screen, the diff
+opens with that line selected and three lines above it, and `g` leads to the start of the function.
 
 The functions can come a moment after the commits. hiroen finds them with the definitions that color a diff and by
 indentation, not with a parser for each language. It knows those of Rust, Python, Lua, TypeScript, JavaScript, Go,

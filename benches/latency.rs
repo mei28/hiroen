@@ -161,6 +161,13 @@ fn functions(directory: &Path, text: &str, function: &str) {
         terminal.press(&format!("/{function}"));
         terminal.wait_for(&format!("/{function}▏"));
         terminal.settle(Duration::from_millis(50));
+        // The name can also be in the change of the file and in its commits, which come first.
+        for _ in 0..2 {
+            if !terminal.selected().contains("  line ") {
+                terminal.press(key::TAB);
+                terminal.settle(Duration::from_millis(50));
+            }
+        }
         let pressed = Instant::now();
         terminal.press(key::RIGHT);
         into_function.push(
@@ -168,7 +175,14 @@ fn functions(directory: &Path, text: &str, function: &str) {
                 screen.contains(" › FUNCTION  ") && screen.contains("  COMMITS ")
             }) - pressed,
         );
-        into_diff.push(time(&mut terminal, key::RIGHT, "@@"));
+        // The first row of the diff, which has an `@@`, can be above the screen.
+        let pressed = Instant::now();
+        terminal.press(key::RIGHT);
+        let is_diff = |screen: &str| {
+            let header = screen.lines().next().unwrap_or_default();
+            !header.contains(" › FUNCTION  ") && (header.contains(" +") || header.contains(" −"))
+        };
+        into_diff.push(terminal.wait_until("the diff of a function", is_diff) - pressed);
         terminal.press("\x03");
         terminal.wait_for_exit();
     }

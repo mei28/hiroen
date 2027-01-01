@@ -421,7 +421,12 @@ not listed either. Without indentation, as in some generated files, a function e
   - Where git has lost lines of a function, older diffs show only a part of it. That was so for 37 of 1,252
     diffs. Commits that changed only the lost lines are missing.
   - If the patch of the first commit alone is longer than 8 MiB, the list is that of git.
-- One commit opens as the patch that `git log -L` has for it: the whole function, with what changed.
+- One commit opens as the patch that `git log -L` has for it: the whole function, with what changed. In a
+  long function the first change can be below the screen. On a screen of 24 lines that was so for 76 of
+  1,062 diffs in three repositories. Then the diff opens with the first changed line selected
+  and three lines of the function above it, as many as every other diff shows around a change. The change
+  itself is below them and can be read at once. Only the first answer does this, so neither colors nor a
+  refresh move the page later.
 - `git log -L` lists a merge if the function in it differs from that of every parent, and prints no patch
   for it. hiroen then takes the patch of the merge against its first parent, as it does everywhere, and cuts
   it to the lines that the function had there. To find these it starts from the next newer commit that

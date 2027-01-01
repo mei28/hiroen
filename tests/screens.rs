@@ -4,7 +4,7 @@ mod by_hand;
 #[path = "by_hand/session.rs"]
 mod session;
 
-use std::time::Duration;
+use std::{ops::RangeInclusive, time::Duration};
 
 use by_hand::*;
 use hiroen::{
@@ -16,8 +16,8 @@ use hiroen::{
     keys::{Key, Keys},
     model::{
         Answer, ChangeKind, ChangedFile, Churn, DiffRange, DiffTarget, FileCommit, FunctionCommit,
-        Head, LineKind, Lineage, Overview, Patch, Query, RepoPath, SeenFunction, Standing, Syntax,
-        SyntaxSpans, Worktree, WorktreeState,
+        Head, Hunk, LineKind, Lineage, Overview, Patch, Query, RepoPath, SeenFunction, Standing,
+        Syntax, SyntaxSpans, Worktree, WorktreeState,
     },
     theme::Tint,
 };
@@ -3575,6 +3575,150 @@ fn a_commit_of_a_function_opens_what_it_did_to_the_function() {
         session.press(Back);
         assert_screen(session.lines(), before);
         session.press(Down);
+    }
+}
+
+/// A function of 60 lines, some of which a commit has changed. Each line has its number in the patch.
+fn patch_of_a_long_function(changed: RangeInclusive<u32>, kind: LineKind) -> Patch {
+    let mut new = 0;
+    let lines = (1..=60).map(|number| {
+        let kind = if changed.contains(&number) {
+            kind
+        } else {
+            LineKind::Context
+        };
+        new += u32::from(kind != LineKind::Removed);
+        line(kind, number, new, &format!("step {number};"))
+    });
+    Patch {
+        hunks: vec![Hunk {
+            new_start: 1,
+            context: String::new(),
+            lines: lines.collect(),
+        }],
+        ..Patch::default()
+    }
+}
+
+/// 20 rows of the diff are on the screen, and the first one is that of the hunk.
+fn open_a_commit_of_a_function(patch: Patch) -> Session {
+    open_a_commit_at(patch, 24)
+}
+
+fn open_a_commit_at(patch: Patch, height: u16) -> Session {
+    let world = World {
+        patch,
+        ..with_functions(12)
+    };
+    let mut session = open_a_function(world, 80, height);
+    session.press(Open);
+    session
+}
+
+/// With as many lines above it as every other diff shows around a change, and the change below them.
+#[test]
+fn the_diff_of_a_function_opens_where_its_first_change_is_in_sight() {
+    for kind in [LineKind::Added, LineKind::Removed] {
+        let patch = patch_of_a_long_function(40..=45, kind);
+        let mut session = open_a_commit_of_a_function(patch);
+        assert!(session.selected().ends_with("step 40;"), "{kind:?}");
+        let opened = session.lines();
+        assert!(opened[2].ends_with("step 37;"), "{opened:#?}");
+        assert!(opened[5].starts_with('▎'));
+        assert!(opened[21].ends_with("step 56;"));
+
+        session.press(Up);
+        assert!(session.selected().ends_with("step 39;"));
+        session.press(First);
+        let top = session.lines();
+        assert!(top[2].starts_with("    @@ 1"), "{top:#?}");
+        assert!(session.selected().ends_with("step 1;"));
+    }
+}
+
+#[test]
+fn the_diff_of_a_function_does_not_open_past_its_last_line() {
+    let patch = patch_of_a_long_function(58..=58, LineKind::Added);
+    let mut session = open_a_commit_of_a_function(patch);
+    assert!(session.selected().ends_with("step 58;"));
+    let lines = session.lines();
+    assert!(lines[2].ends_with("step 41;"), "{lines:#?}");
+    assert!(lines[21].ends_with("step 60;"), "{lines:#?}");
+}
+
+/// The selection keeps a row below it from three rows on, so there is room for three lines above the
+/// change only from five rows on.
+#[test]
+fn the_diff_of_a_function_opens_with_its_first_change_in_sight_on_a_low_screen() {
+    for height in 1..=10 {
+        let patch = patch_of_a_long_function(40..=45, LineKind::Added);
+        let mut session = open_a_commit_at(patch, height);
+        let lines = session.lines();
+        let rows: Vec<_> = lines.iter().filter(|line| line.contains("step")).collect();
+        let change = rows.iter().position(|row| row.starts_with('▎'));
+        let room = match rows.len() {
+            1 => 0,
+            2 | 3 => 1,
+            4 => 2,
+            _ => 3,
+        };
+        assert_eq!(change, Some(room), "{lines:#?}");
+        assert!(rows[room].ends_with("step 40;"), "{lines:#?}");
+    }
+}
+
+/// The last row of the screen is in sight as well.
+#[test]
+fn the_diff_of_a_function_opens_at_its_top_if_a_change_is_in_sight_there() {
+    for (changed, first) in [(3..=3, 1), (19..=60, 1), (1..=60, 1), (20..=20, 20)] {
+        let patch = patch_of_a_long_function(changed.clone(), LineKind::Added);
+        let mut session = open_a_commit_of_a_function(patch);
+        let selected = session.selected();
+        assert!(selected.ends_with(&format!("step {first};")), "{changed:?}");
+    }
+}
+
+/// The same patch, as what a commit did to the whole file.
+#[test]
+fn a_diff_that_is_not_of_a_function_opens_at_its_top() {
+    let world = World {
+        patch: patch_of_a_long_function(40..=45, LineKind::Added),
+        ..with_functions(12)
+    };
+    let mut session = open_found(world, 80, 24);
+    for to_the_diff in [&[Open][..], &[Back, NextGroup, Open]] {
+        session.press_all(to_the_diff.iter().copied());
+        assert!(session.lines()[2].starts_with("    @@ 1"));
+        assert!(session.selected().ends_with("step 1;"));
+    }
+}
+
+#[test]
+fn the_diff_of_a_function_goes_to_its_first_change_only_once() {
+    let patch = patch_of_a_long_function(40..=45, LineKind::Added);
+    for has_moved in [false, true] {
+        let mut session = open_a_commit_of_a_function(patch.clone());
+        session.press(Back);
+        let load = load_of(&session.app.apply(Open, session.now()));
+        let answer = Ok(Answer::Diff(patch.clone()));
+        session.app.receive(load, answer, session.now());
+        assert!(session.selected().ends_with("step 40;"));
+        if has_moved {
+            session.press(First);
+        }
+        let before = session.lines();
+
+        let keyword: SyntaxSpans = vec![(0..4, Syntax::Keyword)];
+        session.app.highlight(load, 0, vec![keyword; 60]);
+        session.refresh();
+        assert_screen(session.lines(), before.clone());
+        session.resize(80, 20);
+        session.resize(80, 30);
+        let selected = if has_moved { "step 1;" } else { "step 40;" };
+        assert!(session.selected().ends_with(selected));
+        if has_moved {
+            assert_eq!(session.lines()[2], before[2], "still at the top");
+        }
     }
 }
 

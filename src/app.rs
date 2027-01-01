@@ -800,14 +800,27 @@ impl Page {
             return self.take_error_of_functions();
         }
         self.load = None;
+        let is_first = !self.is_answered();
         match answer {
             Ok(answer) => {
                 if let Some(rows) = self.take(load, answer, home, now) {
-                    self.list.replace(rows, self.height(body));
+                    let height = self.height(body);
+                    self.list.replace(rows, height);
+                    if is_first && self.is_diff_of_a_function() {
+                        self.list.show_first_change(height);
+                    }
                 }
                 self.take_error_of_functions()
             }
             Err(error) => self.fail(&error),
+        }
+    }
+
+    /// Such a diff has the whole function, and in a long one the change can be far below.
+    fn is_diff_of_a_function(&self) -> bool {
+        match &self.query {
+            Query::Diff(target) => matches!(target.range, DiffRange::Function { .. }),
+            _ => false,
         }
     }
 
@@ -1206,6 +1219,16 @@ impl List {
         }
     }
 
+    /// Selects the first added or removed line and shows what comes below it, unless that line is on the
+    /// screen already.
+    fn show_first_change(&mut self, height: usize) {
+        let change = self.rows.iter().position(|row| row.tint.is_some());
+        if let Some(change) = change.filter(|change| *change >= self.top + height) {
+            self.scroll_to(change.saturating_sub(LINES_ABOVE_CHANGE), height);
+            self.select(change, height);
+        }
+    }
+
     /// Whether the selected row is on the screen.
     fn is_in_sight(&self, height: usize) -> bool {
         let screen = self.top..self.top + height;
@@ -1241,6 +1264,9 @@ fn in_the_footer(error: &GitError) -> Span {
 fn is_item(row: &Row) -> bool {
     row.item().is_some()
 }
+
+/// Where the diff of a function opens further down. Every other diff has as many around a change.
+const LINES_ABOVE_CHANGE: usize = 3;
 
 /// The rows to keep in sight beyond the selection. A screen of one or two rows has no room.
 fn margin(height: usize) -> usize {
