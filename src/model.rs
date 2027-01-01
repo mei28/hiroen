@@ -158,6 +158,8 @@ pub struct FunctionCommit {
     /// Its place among the commits that git lists for the lines, from 0. Some of those are about what
     /// was there before the function.
     pub nth: usize,
+    /// The lines of the function after this commit, if git follows others with them.
+    pub own_lines: Option<RangeInclusive<u32>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,6 +330,8 @@ pub enum DiffRange {
         commit: Sha,
         /// As in [`FunctionCommit`].
         nth: usize,
+        /// As in [`FunctionCommit`].
+        own_lines: Option<RangeInclusive<u32>>,
     },
 }
 

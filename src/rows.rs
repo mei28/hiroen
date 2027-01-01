@@ -13,10 +13,9 @@ use crate::{
     keys::Group,
     model::{
         Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail, Contents,
-        DiffRange, DiffTarget, Divergence, FileCommit, Function, FunctionCommit, FunctionDetail,
-        Head, LineKind, Lineage, Overview, Patch, PatchLine, Query, RefLabel, RepoPath,
-        SeenFunction, Sha, Standing, SyntaxSpans, Timestamp, Worktree, WorktreeDetail,
-        WorktreeState,
+        DiffRange, DiffTarget, Divergence, FileCommit, Function, FunctionDetail, Head, LineKind,
+        Lineage, Overview, Patch, PatchLine, Query, RefLabel, RepoPath, SeenFunction, Sha,
+        Standing, SyntaxSpans, Timestamp, Worktree, WorktreeDetail, WorktreeState,
     },
     search::Known,
     text,
@@ -564,7 +563,8 @@ fn function_header(function: &Function, path: &RepoPath) -> Vec<Span> {
 /// commit.
 pub fn function(path: &RepoPath, detail: &FunctionDetail, now: Timestamp) -> Page {
     let mut rows = vec![Row::heading("COMMITS", Some(detail.commits.len()))];
-    rows.extend(detail.commits.iter().map(|FunctionCommit { commit, nth }| {
+    rows.extend(detail.commits.iter().map(|found| {
+        let commit = &found.commit;
         let target = DiffTarget {
             path: detail.path.clone(),
             old_path: None,
@@ -572,7 +572,8 @@ pub fn function(path: &RepoPath, detail: &FunctionDetail, now: Timestamp) -> Pag
                 tip: detail.tip.clone(),
                 lines: detail.function.lines.clone(),
                 commit: commit.sha.clone(),
-                nth: *nth,
+                nth: found.nth,
+                own_lines: found.own_lines.clone(),
             },
         };
         commit_row_to(commit, diff_page(target, vec![]), now)

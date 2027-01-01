@@ -32,10 +32,11 @@ pub(super) fn read(repository: &Repository, target: &DiffTarget) -> Result<Patch
             lines,
             commit,
             nth,
+            own_lines,
         } => {
             let path = &target.path;
             let function = Place { tip, path, lines };
-            function_diff::read(repository, function, commit, *nth)
+            function_diff::read(repository, function, commit, *nth, own_lines.as_ref())
         }
         DiffRange::Between { old, new } => patch(top_level, Read::PatchBetween { old, new, paths }),
     }

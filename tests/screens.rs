@@ -3555,7 +3555,11 @@ fn a_commit_of_a_function_opens_what_it_did_to_the_function() {
     let mut session = open_a_function(world, 100, 30);
     let header = "  dotfiles › FUNCTION  toggle   line 35   .config/rex/float.lua";
     assert_eq!(session.lines()[0], header, "as on the page of the file");
-    for (nth, commit) in [(0, "5183bda"), (1, "7f9ccd2"), (3, "1d0cf2a")] {
+    for (nth, commit, own_lines) in [
+        (0, "5183bda", None),
+        (1, "7f9ccd2", None),
+        (3, "1d0cf2a", Some(30..=52)),
+    ] {
         let target = DiffTarget {
             path: RepoPath::new("old.lua"),
             old_path: None,
@@ -3564,6 +3568,7 @@ fn a_commit_of_a_function_opens_what_it_did_to_the_function() {
                 lines: 35..=60,
                 commit: sha(commit),
                 nth,
+                own_lines,
             },
         };
         assert_eq!(opened_by(&mut session), Query::Diff(target));
@@ -3748,7 +3753,12 @@ fn a_refresh_follows_the_function_that_is_open() {
         found.nth += 1;
     }
     let commit = commit("abcdef0", MINUTE, "refactor(rex): call it a switch");
-    detail.commits.insert(0, FunctionCommit { commit, nth: 0 });
+    let new = FunctionCommit {
+        commit,
+        nth: 0,
+        own_lines: None,
+    };
+    detail.commits.insert(0, new);
     session.refresh();
     let lines = session.lines();
     assert_eq!(
@@ -3763,6 +3773,7 @@ fn a_refresh_follows_the_function_that_is_open() {
         lines: 41..=66,
         commit: sha("7f9ccd2"),
         nth: 2,
+        own_lines: None,
     };
     let Query::Diff(target) = opened_by(&mut session) else {
         panic!("a commit opens a diff");

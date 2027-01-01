@@ -259,9 +259,14 @@ pub fn function(name: &str, first: u32, last: u32) -> Function {
     }
 }
 
-/// A function that three commits changed. git lists another one between the last two.
+/// A function that three commits changed. git lists another one between the last two, and follows more
+/// lines than those of the function before that.
 pub fn function_detail() -> FunctionDetail {
-    let changed = |nth, commit| FunctionCommit { commit, nth };
+    let changed = |nth, commit| FunctionCommit {
+        commit,
+        nth,
+        own_lines: (nth == 3).then_some(30..=52),
+    };
     FunctionDetail {
         tip: sha("c710ad5"),
         path: RepoPath::new(".config/rex/float.lua"),

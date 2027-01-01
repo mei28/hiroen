@@ -4,7 +4,7 @@
 //! with the commits about that. Here each way back through the history ends with the commit that added
 //! the function.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::{
     GitError, Repository,
@@ -12,13 +12,14 @@ use super::{
     diff,
     file::names_until,
     file_version::{FileVersion, content, version_in},
-    function_diff::{Place, both, no_file, understood},
+    function_diff::{Lines, Place, both, no_file, understood},
     parse, past,
     refs::Refs,
 };
 use crate::{
-    functions::{self, Named, Surroundings},
-    model::{Function, FunctionCommit, LineKind, RepoPath, Sha},
+    functions::{self, Named, Surroundings, indent},
+    model::{Function, FunctionCommit, LineKind, Patch, PatchLine, RepoPath, Sha},
+    patch,
 };
 
 /// Newest first. `function` is that of `file` in the commit `tip`.
@@ -37,7 +38,11 @@ pub(super) fn read(
     );
     let (commits, versions) = (commits?, versions?);
     let commits = commits.into_iter().enumerate();
-    let commits = commits.map(|(nth, commit)| FunctionCommit { commit, nth });
+    let commits = commits.map(|(nth, commit)| FunctionCommit {
+        commit,
+        nth,
+        own_lines: None,
+    });
     let file_content = || content(top_level, &file.version);
     let outline = repository.functions.of(file, file_content)?;
     let (Some(newest), Some(surroundings)) = (versions.first(), outline.surroundings_of(function))
@@ -47,20 +52,20 @@ pub(super) fn read(
         return Ok(commits.collect());
     };
 
-    let form = match &newest.text {
-        Some(text) => Form {
-            at: newest.at.clone(),
-            text: text.clone(),
-            name_line: 0,
-        },
-        None => Form {
-            at: Spot {
-                commit: tip.clone(),
-                path: Some(path.clone()),
-            },
-            text: Text::of_function(function, &file_content()?),
-            name_line: 0,
-        },
+    let (at, text) = match &newest.text {
+        Some(text) => (newest.at.clone(), text.clone()),
+        None => {
+            let (commit, path) = (tip.clone(), Some(path.clone()));
+            let text = Text::of_function(function, &file_content()?);
+            (Spot { commit, path }, text)
+        }
+    };
+    let form = Form {
+        at,
+        text,
+        name_line: 0,
+        own_lines: None,
+        is_inside: true,
     };
     let past = Past {
         repository,
@@ -68,9 +73,21 @@ pub(super) fn read(
         surroundings,
     };
     let (own, goes_on) = past.walk(&versions, form)?;
-    let read: HashSet<&Sha> = versions.iter().map(|version| &version.at.commit).collect();
-    let is_own = |commit: &Sha| own.contains(commit) || goes_on && !read.contains(commit);
-    Ok(commits.filter(|found| is_own(&found.commit.sha)).collect())
+    let read = versions.iter().map(|version| (&version.at.commit, version));
+    let read: HashMap<&Sha, &Version> = read.collect();
+    let commits = commits.filter_map(|mut found| {
+        let commit = &found.commit;
+        let Some(version) = read.get(&commit.sha) else {
+            return goes_on.then_some(found);
+        };
+        if version.text.is_none() && commit.parents.len() < 2 {
+            // Since 2.54 git lists some commits that changed only what is right above its lines.
+            return None;
+        }
+        found.own_lines.clone_from(own.get(&commit.sha)?);
+        Some(found)
+    });
+    Ok(commits.collect())
 }
 
 /// Some lines of a file that follow each other.
@@ -93,8 +110,32 @@ struct Version {
     at: Spot,
     /// Among the commits that git lists.
     parents: Vec<Sha>,
-    /// The lines that git follows there. None for a merge, for which git has no patch.
+    /// What the commit did to the lines that git follows.
+    patch: Patch,
+    /// Those lines. None for a merge, for which git has no patch.
     text: Option<Text>,
+}
+
+impl Version {
+    /// Whether the diff has anything to show if it is cut to these lines.
+    fn changes(&self, lines: &Lines) -> bool {
+        !patch::cut(self.patch.clone(), lines).hunks.is_empty()
+    }
+
+    /// Whether the first and the last line were there before, and every line that is gone was deeper
+    /// than `outside`, the indentation of the line that names the function. If git follows a function and
+    /// nothing else here, it then does so before as well.
+    fn is_inside(&self, outside: usize) -> bool {
+        let hunks = self.patch.hunks.iter();
+        let lines: Vec<&PatchLine> = hunks.flat_map(|hunk| &hunk.lines).collect();
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+            return false;
+        };
+        let is_kept = |line: &PatchLine| line.kind == LineKind::Context;
+        let is_deeper = |text: &str| text.trim().is_empty() || indent(text) > outside;
+        let mut gone = lines.iter().filter(|line| line.kind == LineKind::Removed);
+        is_kept(first) && is_kept(last) && gone.all(|line| is_deeper(&line.text))
+    }
 }
 
 /// Newest first. The last ones are missing if all patches together are longer than what hiroen reads.
@@ -109,13 +150,17 @@ fn versions(repository: &Repository, read: Read) -> Result<Vec<Version>, GitErro
     let found = understood(read, parse::commits_with_patches(whole))?;
     let mut versions: Vec<Version> = found
         .into_iter()
-        .map(|found| Version {
-            at: Spot {
-                path: found.path(),
-                commit: found.commit,
-            },
-            parents: found.parents,
-            text: Text::of_patch(found.patch),
+        .map(|found| {
+            let patch = diff::parsed(found.patch, false);
+            Version {
+                at: Spot {
+                    path: found.path(),
+                    commit: found.commit,
+                },
+                parents: found.parents,
+                text: Text::of_patch(&patch),
+                patch,
+            }
         })
         .collect();
     if answer.cut {
@@ -127,15 +172,14 @@ fn versions(repository: &Repository, read: Read) -> Result<Vec<Version>, GitErro
 
 impl Text {
     /// The new side of a patch of `git log -L`, which has nothing but the lines that git follows.
-    fn of_patch(patch: &[u8]) -> Option<Self> {
-        let patch = diff::parsed(patch, false);
-        let lines = patch.hunks.into_iter().flat_map(|hunk| hunk.lines);
+    fn of_patch(patch: &Patch) -> Option<Self> {
+        let lines = patch.hunks.iter().flat_map(|hunk| &hunk.lines);
         let mut present = lines
             .filter(|line| line.kind != LineKind::Removed)
             .peekable();
         Some(Self {
             start: present.peek()?.new,
-            lines: present.map(|line| line.text).collect(),
+            lines: present.map(|line| line.text.clone()).collect(),
         })
     }
 
@@ -176,7 +220,14 @@ struct Form {
     text: Text,
     /// The index of the line that names the function.
     name_line: usize,
+    /// Those of the function, if there are others.
+    own_lines: Option<Lines>,
+    /// As [`Version::is_inside`], for all commits between this one and the older one that gets it.
+    is_inside: bool,
 }
+
+/// By the commit.
+type Own = HashMap<Sha, Option<Lines>>;
 
 /// The way back from a function of the last commit.
 struct Past<'a> {
@@ -188,19 +239,26 @@ struct Past<'a> {
 }
 
 impl Past<'_> {
-    /// The commits that changed the function, and whether it is older than all of `versions`. `newest`
-    /// is what it is after all of them.
-    fn walk(&self, versions: &[Version], newest: Form) -> Result<(HashSet<Sha>, bool), GitError> {
-        let mut own = HashSet::new();
+    /// The commits that changed the function, each with [`FunctionCommit::own_lines`], and whether the
+    /// function is older than all of `versions`. `newest` is what it is after all of them.
+    fn walk(&self, versions: &[Version], newest: Form) -> Result<(Own, bool), GitError> {
+        let mut own = Own::new();
         // By the commit, what its children made of the function.
         let mut later = HashMap::from([(&versions[0].at.commit, vec![newest])]);
         for version in versions {
             let forms = later.remove(&version.at.commit).unwrap_or_default();
             // Without one, a newer commit has added the function, and this is about what was there.
-            let Some(form) = self.form_in(version, forms)? else {
+            let Some(form) = self.form_in(version, &forms)? else {
                 continue;
             };
-            own.insert(version.at.commit.clone());
+            let own_lines = version.text.as_ref().and(form.own_lines.clone());
+            // Otherwise it is about another one that git follows too.
+            if own_lines
+                .as_ref()
+                .is_none_or(|lines| version.changes(lines))
+            {
+                own.insert(version.at.commit.clone(), own_lines);
+            }
             for parent in &version.parents {
                 later.entry(parent).or_default().push(form.clone());
             }
@@ -208,21 +266,40 @@ impl Past<'_> {
         Ok((own, !later.is_empty()))
     }
 
+    fn form(&self, version: &Version, text: Text, name_line: usize, later: &Form) -> Form {
+        let has_others = !later.is_inside || later.own_lines.is_some();
+        let own_lines = has_others.then(|| {
+            let start = text.start + name_line as u32;
+            let mut functions = self.functions(&text).into_iter();
+            functions.find(|function| *function.lines.start() == start)
+        });
+        let all = text.start..=text.start + text.lines.len() as u32 - 1;
+        let own_lines = own_lines.flatten().map(|function| function.lines);
+        Form {
+            at: version.at.clone(),
+            is_inside: version.is_inside(indent(&text.lines[name_line])),
+            own_lines: own_lines.filter(|lines| *lines != all),
+            text,
+            name_line,
+        }
+    }
+
     /// The function in an older version, if one of the `later` forms came from there. A merge hands on
     /// the later one, because git does not say what it has itself.
-    fn form_in(&self, version: &Version, later: Vec<Form>) -> Result<Option<Form>, GitError> {
+    fn form_in(&self, version: &Version, later: &[Form]) -> Result<Option<Form>, GitError> {
         let Some(text) = &version.text else {
-            return Ok(later.into_iter().next());
+            return Ok(later.first().map(|form| Form {
+                is_inside: false,
+                ..form.clone()
+            }));
         };
-        for later in &later {
+        for later in later {
             let line = &later.text.lines[later.name_line];
             let form = match (text.only(line), later.text.only(line)) {
-                (Some(name_line), Some(_)) => Some(Form {
-                    at: version.at.clone(),
-                    text: text.clone(),
-                    name_line,
-                }),
-                _ => self.form_before(later, &version.at, text)?,
+                (Some(name_line), Some(_)) => {
+                    Some(self.form(version, text.clone(), name_line, later))
+                }
+                _ => self.form_before(later, version, text)?,
             };
             if form.is_some() {
                 return Ok(form);
@@ -233,8 +310,13 @@ impl Past<'_> {
 
     /// The function in the `text` of an older commit, if it was there. An open page would follow it to
     /// its `later` form in the same way.
-    fn form_before(&self, later: &Form, at: &Spot, text: &Text) -> Result<Option<Form>, GitError> {
-        let (old, new) = both(|| self.content(at), || self.content(&later.at));
+    fn form_before(
+        &self,
+        later: &Form,
+        version: &Version,
+        text: &Text,
+    ) -> Result<Option<Form>, GitError> {
+        let (old, new) = both(|| self.content(&version.at), || self.content(&later.at));
         let (old, new) = (old?, new?);
         let new_functions = self.functions(&later.text);
         let name_line = later.text.start + later.name_line as u32;
@@ -268,11 +350,8 @@ impl Past<'_> {
             // It is still there, and the later one was split off from it.
             return Ok(None);
         }
-        Ok(Some(Form {
-            at: at.clone(),
-            name_line: (*function.lines.start() - text.start) as usize,
-            text,
-        }))
+        let name_line = (*function.lines.start() - text.start) as usize;
+        Ok(Some(self.form(version, text, name_line, later)))
     }
 
     /// git can lose the first lines of a function in a commit that rewrote them. Then the one that names

@@ -394,6 +394,7 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
                             lines: detail.function.lines.clone(),
                             commit: found.commit.sha.clone(),
                             nth: found.nth,
+                            own_lines: found.own_lines.clone(),
                         },
                     })
                 }));

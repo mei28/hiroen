@@ -1572,7 +1572,11 @@ fn follows_a_function_to_the_commit_that_added_it() {
         .map(|subject| whole.iter().find(|c| c.subject == *subject).unwrap())
         .cloned()
         .enumerate()
-        .map(|(nth, commit)| FunctionCommit { commit, nth })
+        .map(|(nth, commit)| FunctionCommit {
+            commit,
+            nth,
+            own_lines: None,
+        })
         .collect();
     assert_eq!(expected[1].commit.body, "because");
     assert_eq!(expected[0].commit.refs.len(), 2);
@@ -1752,6 +1756,7 @@ fn function_diff(
             lines: detail.function.lines.clone(),
             commit: found.commit.sha.clone(),
             nth: found.nth,
+            own_lines: found.own_lines.clone(),
         },
     });
     repository.answer(&query).map(|answer| match answer {
@@ -2277,22 +2282,103 @@ fn a_function_with_another_first_line_keeps_its_history() {
     }
 }
 
+/// One commit indents the whole class anew, and no empty line stands between its methods. For git it is one
+/// block of other lines, so before that commit git follows all of them.
+#[test]
+fn a_function_has_only_its_own_history_before_its_file_was_indented_anew() {
+    let class = |indent: &str, rake: &[&str], sweep: &[&str]| {
+        let method = |name: &str, body: &[&str]| {
+            let body = body.iter().map(|line| format!("{indent}{indent}{line}\n"));
+            format!("{indent}def {name}(self):\n{}", body.collect::<String>())
+        };
+        let (rake, sweep) = (method("rake", rake), method("sweep", sweep));
+        format!("class Garden:\n{rake}{sweep}")
+    };
+    let fixture = Fixture::new();
+    for (subject, content) in [
+        ("始まり", class("  ", &["1", "2"], &["7", "8"])),
+        ("neighbour", class("  ", &["one", "2"], &["7", "8"])),
+        ("both", class("  ", &["one", "two"], &["7", "eight"])),
+        ("indent", class("    ", &["one", "two"], &["7", "eight"])),
+    ] {
+        fixture.write("garden.py", content);
+        fixture.commit(subject);
+    }
+
+    let found = function_patches(&fixture.open(), "garden.py", "sweep");
+
+    // What was there before the indentation depends on the version of git.
+    assert_eq!(found[0].0, "indent");
+    assert_eq!(
+        found[1..],
+        patches(&[
+            (
+                "both",
+                &["   def sweep(self):", "     7", "-    8", "+    eight"]
+            ),
+            ("始まり", &["+  def sweep(self):", "+    7", "+    8"]),
+        ])
+    );
+}
+
+/// The last commit removed the function above together with the first line of this one, so git follows
+/// both before. From 2.54 on it lists the commit above that only added a third one, and has no patch for
+/// it.
+#[test]
+fn a_commit_for_which_git_has_no_patch_did_not_change_the_function() {
+    let class = |methods: &[&str]| format!("class Garden:\n{}", methods.join("\n"));
+    let rake = "  @cached\n  def rake(self):\n    1\n";
+    let water = "  @cached\n  def water(self):\n    0\n";
+    let sweep = "  def sweep(self):\n    7\n    8\n";
+    let changed = "  def sweep(self, broom):\n    7\n    8\n";
+    let versions = [
+        ("始まり", class(&[rake, sweep])),
+        ("neighbour", class(&[water, rake, sweep])),
+        ("change", class(&[water, changed])),
+    ];
+    let versions = versions
+        .each_ref()
+        .map(|(subject, text)| (*subject, text.as_str()));
+    assert_eq!(
+        subjects_after("garden.py", &versions, "sweep"),
+        ["change", "始まり"]
+    );
+}
+
 /// The new text has an empty line above the function. git takes it for the one that was inside, and so
 /// it follows only the lines below that one. The first line is right above them.
 #[test]
 fn a_function_whose_first_lines_were_all_rewritten_keeps_its_history() {
     let rake = "class Garden:\n    def rake(self):\n        rake()\n";
-    let sweep = "\n    def sweep(self):\n        prepare()\n\n        sweep()\n        check()\n";
+    let with_sweep = |middle: &str| {
+        let sweep = "    def sweep(self):\n        prepare()\n\n        sweep()\n";
+        format!("{rake}\n{sweep}        {middle}()\n        check()\n")
+    };
+    let (once, twice) = (with_sweep("once"), with_sweep("twice"));
     let rewritten = "class Garden:\n    def rake(self):\n        prepare()\n\n\
-                     \x20   def sweep(self, broom):\n        sweep_with(broom)\n        check()\n";
+                     \x20   def sweep(self, broom):\n        sweep_with(broom)\n\
+                     \x20       twice()\n        check()\n";
     let versions = [
         ("始まり", rake),
-        ("add", &format!("{rake}{sweep}")),
+        ("add", &once),
+        ("change", &twice),
         ("rewrite", rewritten),
     ];
     assert_eq!(
         subjects_after("garden.py", &versions, "sweep"),
-        ["rewrite", "add"]
+        ["rewrite", "change", "add"]
+    );
+
+    // All lines that git follows were there before, as the end of another function.
+    let longer_rake = format!("{rake}        sweep()\n        once()\n        check()\n");
+    let versions = [
+        ("始まり", longer_rake.as_str()),
+        ("split", &twice),
+        ("rewrite", rewritten),
+    ];
+    assert_eq!(
+        subjects_after("garden.py", &versions, "sweep"),
+        ["rewrite", "split"]
     );
 }
 

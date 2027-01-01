@@ -16,7 +16,7 @@ use crate::{
     patch,
 };
 
-type Lines = RangeInclusive<u32>;
+pub(super) type Lines = RangeInclusive<u32>;
 
 /// How many newer commits are asked where the function was. Several, because merges do not say it.
 const NEARBY: usize = 10;
@@ -29,12 +29,14 @@ pub(super) struct Place<'a> {
     pub(super) lines: &'a Lines,
 }
 
-/// `commit` is the one with the number `nth` among those that changed the function.
+/// `commit` is the one with the number `nth` among those that changed the function. `own_lines` are the
+/// lines of the function after it, if git follows others with them.
 pub(super) fn read(
     repository: &Repository,
     function: Place,
     commit: &Sha,
     nth: usize,
+    own_lines: Option<&Lines>,
 ) -> Result<Patch, GitError> {
     let read = patches_of(function, nth, 1);
     let answer = command::run_at_most(repository.top_level(), read, diff::MAX_BYTES)?;
@@ -46,11 +48,15 @@ pub(super) fn read(
     if let [first_parent, _, ..] = &found.parents[..] {
         return of_merge(repository, function, nth, commit, first_parent);
     }
-    Ok(own(diff::parsed(found.patch, answer.cut)))
+    let patch = diff::parsed(found.patch, answer.cut);
+    Ok(match own_lines {
+        Some(lines) => of_function(lines.clone(), patch),
+        None => own(patch),
+    })
 }
 
 /// What a patch of `git log -L` says about the function alone.
-pub(super) fn own(patch: Patch) -> Patch {
+fn own(patch: Patch) -> Patch {
     // Without a line there is nothing to cut.
     let lines = present_lines(&patch).unwrap_or(0..=0);
     of_function(lines, patch)

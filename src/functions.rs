@@ -321,7 +321,7 @@ impl Reader {
 }
 
 /// In columns, with a tab stop every 8.
-fn indent(text: &str) -> usize {
+pub(crate) fn indent(text: &str) -> usize {
     let spaces = text.chars().take_while(|c| c.is_whitespace());
     spaces.fold(0, |column, space| match space {
         '\t' => (column / 8 + 1) * 8,
