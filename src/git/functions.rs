@@ -13,12 +13,12 @@ use super::{
     joined, lock, parse, past,
 };
 use crate::{
-    functions,
+    functions::{self, Outline},
     model::{Function, FunctionDetail, RepoPath, SeenFunction},
 };
 
 /// Empty until one thread has searched the file. The others wait for it.
-type Search = Arc<OnceLock<Arc<[Function]>>>;
+type Search = Arc<OnceLock<Arc<Outline>>>;
 
 /// The functions of each version of a file that was read. The same content under the same name
 /// never has other ones, so what is known stays true.
@@ -31,14 +31,14 @@ impl KnownFunctions {
         &self,
         file: &FileVersion,
         content: impl FnOnce() -> Result<C, GitError>,
-    ) -> Result<Arc<[Function]>, GitError> {
+    ) -> Result<Arc<Outline>, GitError> {
         let known = Arc::clone(lock(&self.0).entry(file.clone()).or_default());
-        if let Some(functions) = known.get() {
-            return Ok(Arc::clone(functions));
+        if let Some(outline) = known.get() {
+            return Ok(Arc::clone(outline));
         }
         let content = content()?;
-        let functions = known.get_or_init(|| functions::find(&file.path, content.as_ref()).into());
-        Ok(Arc::clone(functions))
+        let outline = known.get_or_init(|| Outline::of(&file.path, content.as_ref()).into());
+        Ok(Arc::clone(outline))
     }
 }
 
@@ -56,10 +56,11 @@ pub(super) fn of_file(
     let Some(file) = version_in(top_level, &head.target, &[path, committed_as])? else {
         return Ok(Vec::new());
     };
-    let functions = repository
+    let outline = repository
         .functions
         .of(&file, || content(top_level, &file.version))?;
-    Ok(functions
+    Ok(outline
+        .functions
         .iter()
         .map(|function| SeenFunction {
             version: file.version.clone(),
@@ -115,22 +116,22 @@ fn follow(
 ) -> Result<Option<Function>, GitError> {
     let read = |file: &FileVersion| {
         let content = content(repository.top_level(), &file.version)?;
-        let functions = repository.functions.of(file, || Ok(&content))?;
-        Ok((content, functions))
+        let outline = repository.functions.of(file, || Ok(&content))?;
+        Ok((content, outline))
     };
     let (old, new) = thread::scope(|scope| {
         let old = scope.spawn(|| read(old));
         let new = read(new);
         (joined(old), new)
     });
-    let ((old, old_functions), (new, new_functions)) = (old?, new?);
+    let ((old, old_outline), (new, new_outline)) = (old?, new?);
     let old = functions::Version {
         content: &old,
-        functions: &old_functions,
+        functions: &old_outline.functions,
     };
     let new = functions::Version {
         content: &new,
-        functions: &new_functions,
+        functions: &new_outline.functions,
     };
     Ok(functions::follow(function, old, new).cloned())
 }
@@ -165,7 +166,7 @@ mod tests {
             (one.join().unwrap(), other)
         });
 
-        assert_eq!(one.len(), 1);
+        assert_eq!(one.functions.len(), 1);
         assert!(Arc::ptr_eq(&one, &other), "each thread has its own result");
     }
 }

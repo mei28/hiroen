@@ -46,10 +46,14 @@ pub(super) fn read(
     if let [first_parent, _, ..] = &found.parents[..] {
         return of_merge(repository, function, nth, commit, first_parent);
     }
-    let patch = diff::parsed(found.patch, answer.cut);
+    Ok(own(diff::parsed(found.patch, answer.cut)))
+}
+
+/// What a patch of `git log -L` says about the function alone.
+pub(super) fn own(patch: Patch) -> Patch {
     // Without a line there is nothing to cut.
     let lines = present_lines(&patch).unwrap_or(0..=0);
-    Ok(of_function(lines, patch))
+    of_function(lines, patch)
 }
 
 fn patches_of(function: Place<'_>, skip: usize, count: usize) -> Read<'_> {
@@ -63,7 +67,7 @@ fn patches_of(function: Place<'_>, skip: usize, count: usize) -> Read<'_> {
     }
 }
 
-fn understood<T>(read: Read, answer: Result<T, Malformed>) -> Result<T, GitError> {
+pub(super) fn understood<T>(read: Read, answer: Result<T, Malformed>) -> Result<T, GitError> {
     answer.map_err(|Malformed(detail)| GitError::Unexpected {
         command: read.name(),
         detail,
@@ -158,8 +162,7 @@ fn nearest_place(top_level: &Path, function: Place, nth: usize) -> Result<(Sha, 
         let newer = understood(read, parse::commits_with_patches(whole))?;
         // Other merges say nothing.
         let place = newer.iter().rev().find_map(|newer| {
-            let patch = diff::parsed(newer.patch, answer.cut);
-            let own = of_function(present_lines(&patch)?, patch);
+            let own = own(diff::parsed(newer.patch, answer.cut));
             Some((newer.parents.first()?.clone(), former_lines(&own)?))
         });
         if let Some(place) = place {
@@ -185,7 +188,7 @@ fn lines_in_merge(
     // The end of the function can look as if it had gone to a neighbour. The function that is at its
     // first line knows its own end.
     let known = repository.functions.of(in_merge, || Ok(&content))?;
-    let mut known = known.iter().map(|function| &function.lines);
+    let mut known = known.functions.iter().map(|function| &function.lines);
     let whole = known.find(|lines| lines.contains(place.start())).cloned();
     Ok(Some(whole.unwrap_or(place)))
 }

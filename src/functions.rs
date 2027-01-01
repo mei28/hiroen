@@ -80,32 +80,74 @@ fn is_name(stack: &[Scope]) -> bool {
 
 /// The functions of a file, in its order, without those inside another one.
 pub fn find(path: &RepoPath, content: &[u8]) -> Vec<Function> {
-    if content.len() > MAX_BYTES || patch::is_binary(content) {
-        return Vec::new();
-    }
-    let text = String::from_utf8_lossy(content);
-    let Some(syntax) = syntax::of(path, text.lines().next()) else {
-        return Vec::new();
-    };
-    let mut reader = Reader::new(syntax);
-    let lines: Vec<Line> = text.lines().map(|line| reader.read(line)).collect();
-    let mut functions = Vec::new();
-    let mut outside = 0;
-    for (first, line) in lines.iter().enumerate() {
-        let Some(name) = &line.name else {
-            continue;
-        };
-        if first < outside {
-            continue;
+    Outline::of(path, content).functions
+}
+
+/// The functions of a file, and what it takes to read another text in the place of one.
+#[derive(Default)]
+pub struct Outline {
+    /// In the order of the file, without those inside another one.
+    pub functions: Vec<Function>,
+    /// Right before the first line of each function. They know what it stands in, such as a class.
+    readers: Vec<Reader>,
+}
+
+impl Outline {
+    pub fn of(path: &RepoPath, content: &[u8]) -> Self {
+        if content.len() > MAX_BYTES || patch::is_binary(content) {
+            return Self::default();
         }
-        let last = last_line(&lines, first);
-        outside = last + 1;
-        functions.push(Function {
-            name: name.clone(),
-            lines: number(first)..=number(last),
-        });
+        let text = String::from_utf8_lossy(content);
+        let Some(syntax) = syntax::of(path, text.lines().next()) else {
+            return Self::default();
+        };
+        Self::read(Reader::new(syntax), &text)
     }
-    functions
+
+    /// None if the file does not have this function.
+    pub fn surroundings_of(&self, function: &Function) -> Option<Surroundings> {
+        let index = self.functions.iter().position(|own| own == function)?;
+        Some(Surroundings(self.readers[index].clone()))
+    }
+
+    fn read(mut reader: Reader, text: &str) -> Self {
+        let mut before = Vec::new();
+        let lines: Vec<Line> = text
+            .lines()
+            .map(|line| {
+                before.push(reader.clone());
+                reader.read(line)
+            })
+            .collect();
+        let mut outline = Self::default();
+        let mut outside = 0;
+        for ((first, line), reader) in lines.iter().enumerate().zip(before) {
+            let Some(name) = &line.name else {
+                continue;
+            };
+            if first < outside {
+                continue;
+            }
+            let last = last_line(&lines, first);
+            outside = last + 1;
+            outline.functions.push(Function {
+                name: name.clone(),
+                lines: number(first)..=number(last),
+            });
+            outline.readers.push(reader);
+        }
+        outline
+    }
+}
+
+/// What a function stands in, such as a class. With it a few lines of another version of the file can be
+/// read as if they stood there, without a search through that version.
+pub struct Surroundings(Reader);
+
+impl Surroundings {
+    pub fn functions_in(&self, text: &str) -> Vec<Function> {
+        Outline::read(self.0.clone(), text).functions
+    }
 }
 
 fn number(index: usize) -> u32 {
@@ -161,6 +203,7 @@ fn last_line(lines: &[Line], first: usize) -> usize {
 }
 
 /// Reads the lines of a file one after the other.
+#[derive(Clone)]
 struct Reader {
     state: ParseState,
     scopes: ScopeStack,
