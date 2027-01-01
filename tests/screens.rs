@@ -3230,6 +3230,36 @@ fn functions_that_are_known_stay_when_a_refresh_cannot_read_them() {
     assert!(lines[33].starts_with("  git status: fatal: bad index"));
 }
 
+/// The page says why in the place of its rows. The functions have failed for the same reason.
+#[test]
+fn a_page_on_which_every_read_fails_says_it_once() {
+    for functions_come_first in [true, false] {
+        let mut world = with_functions(12);
+        world.functions = Err(failure());
+        let mut session = Session::open(world, 100, 34);
+        search(&mut session, "float.lua");
+        session.hold = true;
+        session.press(Open);
+        session.world.failure = Some(failure());
+        let in_turn = |session: &mut Session| {
+            session.answer_only(|query| asks_for_functions(query) == functions_come_first);
+            session.answer_held();
+        };
+        in_turn(&mut session);
+        let lines = session.lines();
+        assert_eq!(lines[2], "    git status: fatal: bad index");
+        assert!(lines[33].starts_with("  ↑↓ select"), "{}", lines[33]);
+
+        // The commits work again, and now nothing else says that the functions do not.
+        session.world.failure = None;
+        session.refresh();
+        in_turn(&mut session);
+        let lines = session.lines();
+        assert_eq!(lines[5], "  COMMITS 12");
+        assert!(lines[33].starts_with("  git status: fatal"));
+    }
+}
+
 /// The functions were there before the commits failed, and wait for commits that work.
 #[test]
 fn a_page_whose_commits_failed_shows_its_functions_as_soon_as_it_has_commits() {

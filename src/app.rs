@@ -616,6 +616,8 @@ struct Functions {
     query: Query,
     known: rows::Functions,
     load: Option<LoadId>,
+    /// Why they could not be read, until the footer has it. The page has no place for it.
+    error: Option<Span>,
 }
 
 impl Functions {
@@ -631,23 +633,23 @@ impl Functions {
             },
             known: rows::Functions::default(),
             load: None,
+            error: None,
         })
     }
 
-    /// Returns the error, for which the page has no place.
-    fn receive(&mut self, answer: Result<Answer, GitError>) -> Option<Span> {
+    fn receive(&mut self, answer: Result<Answer, GitError>) {
         self.load = None;
+        self.error = None;
         match answer {
             Ok(Answer::Functions(functions)) => {
                 self.known = rows::Functions::Known(functions);
-                None
             }
             Ok(answer) => unreachable!("the functions of a file were answered with {answer:?}"),
             Err(error) => {
                 if let rows::Functions::Unknown = self.known {
                     self.known = rows::Functions::Failed;
                 }
-                Some(in_the_footer(&error))
+                self.error = Some(in_the_footer(&error));
             }
         }
     }
@@ -794,15 +796,27 @@ impl Page {
         if self.load != Some(load)
             && let Some(functions) = &mut self.functions
         {
-            return functions.receive(answer);
+            functions.receive(answer);
+            return self.take_error_of_functions();
         }
         self.load = None;
-        let rows = match answer {
-            Ok(answer) => self.take(load, answer, home, now)?,
-            Err(error) => return self.fail(&error),
-        };
-        self.list.replace(rows, self.height(body));
-        None
+        match answer {
+            Ok(answer) => {
+                if let Some(rows) = self.take(load, answer, home, now) {
+                    self.list.replace(rows, self.height(body));
+                }
+                self.take_error_of_functions()
+            }
+            Err(error) => self.fail(&error),
+        }
+    }
+
+    /// Why there are no functions, once the page has commits. Without them its rows say why, and it is
+    /// most likely the same.
+    fn take_error_of_functions(&mut self) -> Option<Span> {
+        let is_answered = self.is_answered();
+        let functions = self.functions.as_mut().filter(|_| is_answered)?;
+        functions.error.take()
     }
 
     /// Asks for what the page shows, except for what is still on its way. Its own query comes last.
