@@ -6,7 +6,12 @@
 use std::{
     iter,
     ops::{Range, RangeInclusive},
-    sync::LazyLock,
+    panic::resume_unwind,
+    sync::{
+        LazyLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
 };
 
 use similar::{Algorithm, DiffOp, DiffTag, capture_diff_slices};
@@ -18,7 +23,7 @@ use crate::{
     syntax::{self, SYNTAXES},
 };
 
-/// In a larger file no functions are looked for. This much takes about 4 s in TypeScript, the
+/// In a larger file no functions are looked for. This much takes one core about 4 s in TypeScript, the
 /// slowest language, and 1 s in Rust. It is 10,000 lines or more.
 pub(crate) const MAX_BYTES: usize = 512 * 1024;
 
@@ -110,18 +115,12 @@ impl Outline {
         Some(Surroundings(self.readers[index].clone()))
     }
 
-    fn read(mut reader: Reader, text: &str) -> Self {
-        let mut before = Vec::new();
-        let lines: Vec<Line> = text
-            .lines()
-            .map(|line| {
-                before.push(reader.clone());
-                reader.read(line)
-            })
-            .collect();
+    fn read(reader: Reader, text: &str) -> Self {
+        let Stretch { readers, lines, .. } =
+            Stretch::read_in_parts(reader, &text.lines().collect::<Vec<_>>());
         let mut outline = Self::default();
         let mut outside = 0;
-        for ((first, line), reader) in lines.iter().enumerate().zip(before) {
+        for ((first, line), reader) in lines.iter().enumerate().zip(readers) {
             let Some(name) = &line.name else {
                 continue;
             };
@@ -138,6 +137,112 @@ impl Outline {
         }
         outline
     }
+}
+
+/// Fewer lines are not worth a part of their own.
+const MIN_PART: usize = 64;
+
+/// With more parts at once, more are read twice after a wrong guess.
+const MOST_AT_ONCE: usize = 16;
+
+/// Lines of a file that follow each other, each with the reader as it was right before it.
+struct Stretch<'a> {
+    readers: Vec<Reader>,
+    lines: Vec<Line<'a>>,
+    /// After the last line.
+    after: Reader,
+}
+
+impl<'a> Stretch<'a> {
+    fn read(mut reader: Reader, lines: &[&'a str]) -> Self {
+        let mut readers = Vec::with_capacity(lines.len());
+        let lines = lines.iter().map(|line| {
+            readers.push(reader.clone());
+            reader.read(line)
+        });
+        Self {
+            lines: lines.collect(),
+            readers,
+            after: reader,
+        }
+    }
+
+    /// The same, with several parts read at the same time.
+    ///
+    /// What a line is depends on all lines above it. But most parts end as they started, with the same
+    /// things open around them, if any. So the next ones are read as if all of them did. From the first
+    /// that did not, they are read again. More are read at once as long as that was right, so that little is
+    /// read twice in a file where it often is not.
+    fn read_in_parts(reader: Reader, lines: &[&'a str]) -> Self {
+        let parts = parts(lines);
+        let mut all = Self::read(reader, &[]);
+        let mut left = &parts[..];
+        let mut at_once = 1;
+        while !left.is_empty() {
+            let next = &left[..left.len().min(at_once)];
+            let before = all.after.clone();
+            let read = at_the_same_time(next, |lines| Self::read(before.clone(), lines));
+            let mut right = 0;
+            for part in read {
+                if all.after != before {
+                    break;
+                }
+                all.add(part);
+                right += 1;
+            }
+            at_once = if right == next.len() {
+                MOST_AT_ONCE.min(at_once * 4)
+            } else {
+                1
+            };
+            left = &left[right..];
+        }
+        all
+    }
+
+    fn add(&mut self, next: Self) {
+        self.readers.extend(next.readers);
+        self.lines.extend(next.lines);
+        self.after = next.after;
+    }
+}
+
+/// Each part but the first starts with a line without an indentation, below an empty one.
+fn parts<'l, 'a>(lines: &'l [&'a str]) -> Vec<&'l [&'a str]> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for index in MIN_PART..lines.len() {
+        let is_outside = lines[index - 1].is_empty() && indent(lines[index]) == 0;
+        if is_outside && !lines[index].is_empty() && index - start >= MIN_PART {
+            parts.push(&lines[start..index]);
+            start = index;
+        }
+    }
+    parts.push(&lines[start..]);
+    parts
+}
+
+/// What `work` makes of each item, on all cores but one. That one is for the keys and the screen.
+fn at_the_same_time<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    // A core that is slower than the others takes fewer of them.
+    let work_on_some = || {
+        let indexes = iter::repeat_with(|| next.fetch_add(1, Ordering::Relaxed));
+        let some = indexes.map_while(|index| Some((index, work(items.get(index)?))));
+        some.collect::<Vec<_>>()
+    };
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    let mut done = thread::scope(|scope| {
+        let others = 1..items.len().min(cores - 1);
+        let others: Vec<_> = others.map(|_| scope.spawn(work_on_some)).collect();
+        let mut done = work_on_some();
+        for other in others {
+            done.extend(other.join().unwrap_or_else(|panic| resume_unwind(panic)));
+        }
+        done
+    });
+    done.sort_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, result)| result).collect()
 }
 
 /// What a function stands in, such as a class. With it a few lines of another version of the file can be
@@ -274,8 +379,8 @@ fn last_line(lines: &[Line], first: usize) -> usize {
     last
 }
 
-/// Reads the lines of a file one after the other.
-#[derive(Clone)]
+/// Reads the lines of a file one after the other. Two that are equal read the same in any line.
+#[derive(Clone, PartialEq, Eq)]
 struct Reader {
     state: ParseState,
     scopes: ScopeStack,
@@ -1002,6 +1107,40 @@ mod tests {
             ("a.rs", "fn a() {}\n\0", &[]),
             ("README.md", "# A\n\n```rust\nfn a() {}\n```\n", &[]),
         ]);
+    }
+
+    /// A long file is read in several places at the same time. Each line here stands below an empty one and
+    /// looks as if nothing were open above it, but in the middle it is a part of the text.
+    #[test]
+    fn finds_the_functions_above_and_below_a_long_text_and_none_in_it() {
+        for (path, function, opens, closes) in [
+            ("a.rs", "fn b() {}", "/*", "*/"),
+            ("a.rs", "fn b() {}", "const TEXT: &str = r#\"", "\"#;"),
+            ("a.py", "def b(): pass", "TEXT = \"\"\"", "\"\"\""),
+            ("a.ts", "function b() {}", "const text = `", "`;"),
+            ("a.lua", "function b() end", "--[[", "]]"),
+            ("a.go", "func b() {}", "var text = `", "`"),
+            ("a.c", "void b(void) {}", "/*", "*/"),
+        ] {
+            let many = format!("\n{function}\n").repeat(200);
+            let text = format!("{many}{opens}\n{many}{closes}\n{many}");
+            let above = (1..=200).map(|nth| 2 * nth);
+            let below = (1..=200).map(|nth| 802 + 2 * nth);
+            let lines = above.chain(below);
+            let expected: Vec<_> = lines.map(|line| ("b".to_owned(), line, line)).collect();
+            assert_eq!(found(path, text.as_bytes()), expected, "{path} {opens}");
+        }
+    }
+
+    /// What is open around them changes in the middle of a part.
+    #[test]
+    fn finds_the_functions_before_in_and_after_a_long_namespace() {
+        let many = "\nvoid b(int x)\n{\n  use(x);\n}\n".repeat(60);
+        let text = format!("{many}namespace tea {{\n{many}}}\n{many}");
+        let first_lines = |before: u32| (0..60).map(move |nth| before + 5 * nth + 2);
+        let lines = [0, 301, 602].into_iter().flat_map(first_lines);
+        let expected: Vec<_> = lines.map(|line| ("b".to_owned(), line, line + 3)).collect();
+        assert_eq!(found("a.cpp", text.as_bytes()), expected);
     }
 
     #[test]
