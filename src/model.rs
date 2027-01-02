@@ -342,6 +342,14 @@ pub struct DiffTarget {
     pub range: DiffRange,
 }
 
+/// A file by its name now and by the one in the last commit. They differ while a rename is not
+/// committed.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FileName {
+    pub path: RepoPath,
+    pub committed_as: RepoPath,
+}
+
 /// Everything a page can ask about the repository.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Query {

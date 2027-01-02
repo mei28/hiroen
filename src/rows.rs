@@ -13,9 +13,9 @@ use crate::{
     keys::Group,
     model::{
         Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail, Contents,
-        DiffRange, DiffTarget, Divergence, FileCommit, Function, FunctionDetail, Head, LineKind,
-        Lineage, Overview, Patch, PatchLine, Query, RefLabel, RepoPath, SeenFunction, Sha,
-        Standing, SyntaxSpans, Timestamp, Worktree, WorktreeDetail, WorktreeState,
+        DiffRange, DiffTarget, Divergence, FileCommit, FileName, Function, FunctionDetail, Head,
+        LineKind, Lineage, Overview, Patch, PatchLine, Query, RefLabel, RepoPath, SeenFunction,
+        Sha, Standing, SyntaxSpans, Timestamp, Worktree, WorktreeDetail, WorktreeState,
     },
     search::Known,
     text,
@@ -306,22 +306,30 @@ fn every_file(changes: &[ChangedFile], tracked: &[RepoPath]) -> Vec<Row> {
     rows
 }
 
+/// The page with the history of a file, or why there is none.
+pub fn file_page(file: FileName) -> Open {
+    let shown = file.path.display();
+    // git names a folder only when it is a repository of its own.
+    if shown.ends_with('/') {
+        return Open::Say("No history here: this is a separate repository".into());
+    }
+    Open::Page {
+        query: Query::File {
+            path: file.path,
+            committed_as: file.committed_as,
+        },
+        header: header(&shown, vec![]),
+    }
+}
+
 /// Opens the history of the file.
 fn any_file_row(path: &RepoPath, committed_as: &RepoPath) -> Row {
     let shown = path.display();
     let (folders, name) = split_path(&shown);
-    // git names a folder only when it is a repository of its own.
-    let open = if shown.ends_with('/') {
-        Open::Say("No history here: this is a separate repository".into())
-    } else {
-        Open::Page {
-            query: Query::File {
-                path: path.clone(),
-                committed_as: committed_as.clone(),
-            },
-            header: header(&shown, vec![]),
-        }
-    };
+    let open = file_page(FileName {
+        path: path.clone(),
+        committed_as: committed_as.clone(),
+    });
     Row {
         kind: Kind::of(Item {
             id: RowId::File {
@@ -524,13 +532,9 @@ fn function_rows(file: &File, functions: &[SeenFunction]) -> Vec<Row> {
         let same_name = above.entry(name).or_insert(0);
         let nth = *same_name;
         *same_name += 1;
-        let page = Open::Page {
-            query: Query::Function {
-                path: file.path.clone(),
-                committed_as: file.committed_as.clone(),
-                seen: seen.clone(),
-            },
-            header: function_header(&seen.function, file.path),
+        let file_name = FileName {
+            path: file.path.clone(),
+            committed_as: file.committed_as.clone(),
         };
         Row {
             right: vec![Span::new(Role::Dim, format!("line {line:>digits$}"))],
@@ -539,7 +543,7 @@ fn function_rows(file: &File, functions: &[SeenFunction]) -> Vec<Row> {
                     name: name.clone(),
                     nth,
                 },
-                open: Some(page),
+                open: Some(function_page(file_name, seen.clone())),
                 copy: Some(format!("{}:{line}", file.path.display())),
                 known: Some(Known::by(&[name])),
             }),
@@ -547,6 +551,18 @@ fn function_rows(file: &File, functions: &[SeenFunction]) -> Vec<Row> {
         }
     }));
     rows
+}
+
+/// The page with the history of a function of `file`.
+pub fn function_page(file: FileName, seen: SeenFunction) -> Open {
+    Open::Page {
+        header: function_header(&seen.function, &file.path),
+        query: Query::Function {
+            path: file.path,
+            committed_as: file.committed_as,
+            seen,
+        },
+    }
 }
 
 /// The path comes last, because a narrow terminal cuts the end.

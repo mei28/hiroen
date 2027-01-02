@@ -533,13 +533,18 @@ impl App {
     }
 
     fn open(&mut self, now: Now) -> Vec<Effect> {
-        match self.list().item().and_then(|item| item.open.clone()) {
-            None => vec![],
-            Some(Open::Say(text)) => {
+        let open = self.list().item().and_then(|item| item.open.clone());
+        open.map_or(vec![], |open| self.follow(open, now))
+    }
+
+    /// Opens the page, or says why there is none.
+    fn follow(&mut self, open: Open, now: Now) -> Vec<Effect> {
+        match open {
+            Open::Say(text) => {
                 self.say(text, now);
                 vec![]
             }
-            Some(Open::Page { query, header }) => {
+            Open::Page { query, header } => {
                 // It can be about a row of the page that is left, such as why it does not open.
                 self.toast = None;
                 let mut page = Page::new(query, header, now);
