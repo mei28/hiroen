@@ -7,6 +7,7 @@ use super::{
     command::Read,
     joined,
     parse::{self, LoggedCommit, Source},
+    refs::Refs,
 };
 use crate::model::{FileCommit, RepoPath, Sha};
 
@@ -19,6 +20,16 @@ pub(super) fn history(
     committed_as: &RepoPath,
 ) -> Result<Vec<FileCommit>, GitError> {
     let refs = ask(top_level, Read::Refs, parse::refs)?;
+    history_by(top_level, &refs, path, committed_as)
+}
+
+/// The same for refs that were read before.
+pub(super) fn history_by(
+    top_level: &Path,
+    refs: &Refs,
+    path: &RepoPath,
+    committed_as: &RepoPath,
+) -> Result<Vec<FileCommit>, GitError> {
     let Some(head) = refs.head() else {
         return Ok(Vec::new());
     };

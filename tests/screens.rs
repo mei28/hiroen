@@ -15,9 +15,10 @@ use hiroen::{
     git::GitError,
     keys::{Key, Keys},
     model::{
-        Answer, ChangeKind, ChangedFile, Churn, DiffRange, DiffTarget, FileCommit, FunctionCommit,
-        Head, Hunk, LineKind, Lineage, Overview, Patch, Query, RepoPath, SeenFunction, Standing,
-        Syntax, SyntaxSpans, Worktree, WorktreeState,
+        Answer, ChangeKind, ChangedFile, Churn, Destination, DiffLine, DiffRange, DiffTarget,
+        FileCommit, FileName, FunctionCommit, Head, Hunk, LineKind, Lineage, Origin, Overview,
+        Patch, Query, RepoPath, SeenFunction, Standing, Syntax, SyntaxSpans, Worktree,
+        WorktreeState,
     },
     theme::Tint,
 };
@@ -225,7 +226,7 @@ fn a_diff_shows_line_numbers_markers_and_hunks() {
         100,
         "
 ───
-  ↑↓ select   → open   ← back   ? keys   y copy   q close",
+  ↑↓ select   → open   ← back   H history   ? keys   y copy   q close",
     ));
     assert_screen(session.lines(), expected);
 }
@@ -985,7 +986,7 @@ fn a_refresh_brings_the_row_into_sight_that_is_new_below_the_selected_one() {
 #[test]
 fn a_refresh_reloads_only_pages_whose_answer_can_change() {
     // The way to each page, and how many of its answers can be others the next time.
-    let ways: [(Way, usize); 15] = [
+    let ways: [(Way, usize); 17] = [
         (("", &[Open]), 1),
         (("", &[Down, Down, Down, Down, Down, Open]), 1),
         (("", &[NextGroup, NextGroup, Up, Open]), 1),
@@ -1009,6 +1010,9 @@ fn a_refresh_reloads_only_pages_whose_answer_can_change() {
         (("float.lua", ALL_COMMITS_OF_A_FILE), 1),
         (("float.lua", A_FUNCTION), 1),
         (("float.lua", A_COMMIT_OF_A_FUNCTION), 0),
+        // A function, and then its file.
+        (("", &[NextGroup, Open, Open, History]), 1),
+        (("", &[NextGroup, Open, Open, History, History]), 2),
     ];
     for (way, can_change) in ways {
         let mut session = open_page(way, 100, 34);
@@ -1020,7 +1024,7 @@ fn a_refresh_reloads_only_pages_whose_answer_can_change() {
     }
 }
 
-const EVERY_ACTION: [Action; 18] = [
+const EVERY_ACTION: [Action; 19] = [
     Up,
     Down,
     PageUp,
@@ -1030,6 +1034,7 @@ const EVERY_ACTION: [Action; 18] = [
     NextGroup,
     PreviousGroup,
     Open,
+    History,
     Back,
     Leave,
     Quit,
@@ -1460,10 +1465,14 @@ fn a_page_without_anything_to_select_scrolls() {
     assert!(session.lines()[2].contains("cut the needless work"));
 }
 
-/// The history is longer than the screen, so the percentage takes a part of the line.
+/// The history and the diff are longer than the screen, so the percentage takes a part of the line.
 #[test]
 fn a_terminal_of_80_columns_shows_every_hint_whole() {
-    let mut session = Session::open(World::new(), 80, 24);
+    let world = World {
+        patch: patch_of_a_long_function(1..=60, LineKind::Added),
+        ..World::new()
+    };
+    let mut session = Session::open(world, 80, 24);
     let mut footers = vec![session.lines().swap_remove(23)];
     session.press_all([NextGroup, NextGroup, Up, Open]);
     footers.push(session.lines().swap_remove(23));
@@ -1473,14 +1482,17 @@ fn a_terminal_of_80_columns_shows_every_hint_whole() {
     footers.push(session.lines().swap_remove(23));
     session.press_all([Back, Search, Last]);
     footers.push(session.lines().swap_remove(23));
+    session.press_all([Open, Open, Last]);
+    footers.push(session.lines().swap_remove(23));
     let expected = screen(
         80,
         "
   ↑↓ select   → open   / search   ? keys   y copy   Esc close ‖ 67%
   ↑↓ select   → open   ← back   / search   ? keys   y copy   q close ‖ 33%
   ↑↓ select   → open   ← back   / search   ? keys   y copy   q close ‖ 100%
-  ← back   q close ‖ 95%
-  type to narrow   ↑↓ select   → open   Tab next section   Esc clear ‖ 100%",
+  ← back   q close ‖ 91%
+  type to narrow   ↑↓ select   → open   Tab next section   Esc clear ‖ 100%
+  ↑↓ select   → open   ← back   H history   ? keys   y copy   q close ‖ 100%",
     );
     assert_screen(footers, expected);
 }
@@ -1495,7 +1507,7 @@ fn with_keys(changes: Changes) -> Session {
         let own: Vec<Key> = texts.iter().map(|text| text.parse().unwrap()).collect();
         keys.bind(Keys::action_named(name).unwrap(), &own);
     }
-    let session = Session::open(World::new(), 80, 25);
+    let session = Session::open(World::new(), 80, 26);
     Session {
         app: session.app.with_keys(&keys),
         ..session
@@ -1514,9 +1526,9 @@ fn the_list_of_keys_shows_the_keys_of_the_configuration() {
     let lines = session.lines();
     assert_eq!(lines[3], "    ↑ Ctrl-P          up");
     assert_eq!(lines[4], "    ↓ j Ctrl-N        down");
-    assert_eq!(lines[16], "    x Ctrl-G Ctrl-C   close");
-    assert_eq!(lines[19], "    Alt-w             copy");
-    assert_eq!(lines[24], "  ← back   x close");
+    assert_eq!(lines[17], "    x Ctrl-G Ctrl-C   close");
+    assert_eq!(lines[20], "    Alt-w             copy");
+    assert_eq!(lines[25], "  ← back   x close");
 }
 
 /// `Ctrl-C` closes hiroen whatever the file says.
@@ -1530,11 +1542,11 @@ fn the_list_of_keys_says_which_action_has_no_key() {
     ]);
     session.press(Help);
     let lines = session.lines();
-    assert_eq!(lines[16], "    Ctrl-C           close");
-    assert_eq!(lines[19], "    ?                copy");
-    assert_eq!(lines[20], "    no key           refresh");
-    assert_eq!(lines[22], "    Ctrl-K           help");
-    assert_eq!(lines[24], "  ← back   Ctrl-C close");
+    assert_eq!(lines[17], "    Ctrl-C           close");
+    assert_eq!(lines[20], "    ?                copy");
+    assert_eq!(lines[21], "    no key           refresh");
+    assert_eq!(lines[23], "    Ctrl-K           help");
+    assert_eq!(lines[25], "  ← back   Ctrl-C close");
 }
 
 /// The key that opened the list always closes it, so there is always one to name.
@@ -1556,7 +1568,7 @@ fn the_footer_of_the_list_of_keys_names_a_key_that_leads_back() {
     for (changes, footer) in cases {
         let mut session = with_keys(changes);
         session.press(Help);
-        assert_eq!(session.lines()[24], footer);
+        assert_eq!(session.lines()[25], footer);
     }
 }
 
@@ -1574,13 +1586,13 @@ fn a_wide_key_keeps_the_actions_of_the_list_in_line() {
     assert_eq!(lines[13], "    日 →                open");
 }
 
-/// It has as many rows as a terminal of 25 lines shows. With one line less it scrolls.
+/// It has as many rows as a terminal of 26 lines shows. With one line less it scrolls.
 #[test]
 fn the_list_of_keys_shows_every_action() {
-    let mut session = Session::open(World::new(), 80, 24);
+    let mut session = Session::open(World::new(), 80, 25);
     session.press(Help);
-    assert!(session.lines()[23].ends_with(" 95%"));
-    session.resize(80, 25);
+    assert!(session.lines()[24].ends_with(" 95%"));
+    session.resize(80, 26);
     assert_screen(
         session.lines(),
         screen(
@@ -1600,6 +1612,7 @@ fn the_list_of_keys_shows_every_action() {
 
   OPEN AND CLOSE
     → l Enter        open
+    H                history
     ← h              back
     Esc              back or close
     q Ctrl-C         close
@@ -1658,7 +1671,7 @@ fn the_list_of_keys_scrolls_in_a_small_window_and_opens_at_its_top_again() {
     session.press(Help);
     let top = session.lines();
     assert_eq!(top[2], "  MOVE");
-    assert!(top[9].ends_with("29%"), "6 of 21 rows: {top:#?}");
+    assert!(top[9].ends_with("27%"), "6 of 22 rows: {top:#?}");
     for (action, first) in [
         (Down, "    ↑ k              up"),
         (Down, "    ↓ j              down"),
@@ -1694,7 +1707,7 @@ fn a_new_window_size_keeps_the_list_of_keys_and_the_row_below_it_in_sight() {
     session.resize(80, 14);
     let lines = session.lines();
     assert_eq!(
-        lines[2], "    → l Enter        open",
+        lines[2], "    H                history",
         "no empty rows: {lines:#?}"
     );
     assert_eq!(lines[11], "    ?                help");
@@ -3970,5 +3983,1015 @@ fn a_diff_and_the_list_of_keys_have_no_search() {
         search(&mut session, "x");
         assert_screen(session.lines(), before);
         assert!(!session.app.is_typing());
+    }
+}
+
+/// What `H` asks git on the selected row. Nothing is answered yet.
+fn asked_by_history(session: &mut Session) -> Vec<Query> {
+    session.hold = true;
+    session.press(History);
+    session
+        .held
+        .iter()
+        .map(|(_, query)| query.clone())
+        .collect()
+}
+
+/// What the page of a file asks.
+fn page_of(path: &str, committed_as: &str) -> [Query; 2] {
+    let [path, committed_as] = [path, committed_as].map(RepoPath::new);
+    [
+        Query::File {
+            path: path.clone(),
+            committed_as: committed_as.clone(),
+        },
+        Query::Functions { path, committed_as },
+    ]
+}
+
+/// What the footer says after `H`, which has opened nothing and asked nobody.
+fn said_by_history(session: &mut Session) -> String {
+    let before = session.lines();
+    assert_eq!(asked_by_history(session), []);
+    session.hold = false;
+    let mut lines = session.lines();
+    let footer = lines.pop().unwrap();
+    assert_eq!(lines, before[..lines.len()]);
+    let end = before[lines.len()].trim_start_matches("  ↑↓ select");
+    assert_ne!(end, before[lines.len()], "a page with its hints");
+    message_in(&footer)
+}
+
+/// Without the percentage beside it.
+fn message_in(footer: &str) -> String {
+    let (message, _) = footer
+        .trim()
+        .split_once("  ")
+        .unwrap_or((footer.trim(), ""));
+    message.to_owned()
+}
+
+const NO_FILE: &str = "No history here: this row names no file";
+
+/// Every row that stands for something else, on the first screen, on a history and on a branch.
+#[test]
+fn history_of_a_row_without_a_file_says_that_there_is_none() {
+    let ways: [&[Action]; 6] = [
+        &[NextGroup],
+        &[NextGroup, NextGroup, Up],
+        &[NextGroup, NextGroup],
+        &[Last],
+        &[NextGroup, NextGroup, Up, Open],
+        &[NextGroup, NextGroup, Down, Down, Down, Open],
+    ];
+    for way in ways {
+        let mut session = Session::open(World::new(), 100, 34);
+        session.press_all(way.iter().copied());
+        assert_eq!(said_by_history(&mut session), NO_FILE, "{way:?}");
+    }
+}
+
+/// A page that is still loading has no row either.
+#[test]
+fn history_does_nothing_on_a_page_without_a_row() {
+    let mut world = World::new();
+    world.files = vec![];
+    let mut session = Session::open(world, 100, 34);
+    session.press_all([NextGroup, Open]);
+    let commit = session.lines();
+    assert_eq!(asked_by_history(&mut session), []);
+    assert_screen(session.lines(), commit);
+
+    session.press_all([Back, Open]);
+    session.held.clear();
+    session.elapsed = Duration::from_millis(60);
+    let loading = session.lines();
+    assert_eq!(asked_by_history(&mut session), []);
+    assert_screen(session.lines(), loading);
+}
+
+#[test]
+fn history_does_nothing_on_the_list_of_keys() {
+    let to_a_page = |(_, actions): &Way| actions.last() != Some(&Help);
+    for way in EVERY_PAGE.into_iter().filter(to_a_page) {
+        let mut session = open_page(way, 100, 34);
+        session.press(Help);
+        let list = session.lines();
+        assert_eq!(asked_by_history(&mut session), [], "{way:?}");
+        assert_screen(session.lines(), list);
+    }
+}
+
+/// A search has such a folder too, and says the same.
+#[test]
+fn history_of_a_repository_inside_this_one_says_that_it_is_a_separate_one() {
+    let nested = ChangedFile {
+        churn: Churn::NestedRepository,
+        ..file("vendor/other/", ChangeKind::Untracked, 0, 0)
+    };
+    let mut world = with_changes(World::new(), vec![nested.clone()]);
+    world.elsewhere = vec![nested];
+    for way in [&[][..], &[Last, Open]] {
+        let mut session = Session::open(world.clone(), 100, 34);
+        session.press_all(way.iter().copied());
+        assert!(session.selected().starts_with("+  vendor/other/"));
+        let said = said_by_history(&mut session);
+        assert_eq!(said, "No history here: this is a separate repository");
+    }
+}
+
+/// Only a key that is no letter gets here. It does what Right does.
+#[test]
+fn history_of_a_result_of_a_search_opens_its_page_and_left_leads_back_to_the_search() {
+    let mut world = World::new();
+    world.overview.changes[3].old_path = Some(RepoPath::new("old.lua"));
+    let mut session = Session::open(world, 100, 34);
+    search(&mut session, "float");
+    let names = [
+        (FLOAT, "old.lua"),
+        ("docs/float/README.md", "docs/float/README.md"),
+    ];
+    for (path, committed_as) in names {
+        while session.selected() != path {
+            session.press(Down);
+        }
+        let before = session.lines();
+        let asked = asked_by_history(&mut session);
+        assert_eq!(asked, page_of(path, committed_as));
+        session.answer_held();
+        assert_eq!(session.lines()[0], format!("  dotfiles › {path}"));
+        session.press(Back);
+        assert_screen(session.lines(), before);
+        assert!(session.app.is_typing());
+    }
+}
+
+const HERE_ALREADY: &str = "This is the history of this file already";
+
+/// On its change, on a commit, on the row that leads to all of them, and on each of those.
+#[test]
+fn history_on_the_page_of_a_file_says_that_the_person_is_there() {
+    let ways: [&[Action]; 4] = [
+        &[Open],
+        &[Open, NextGroup],
+        &[Open, NextGroup, NextGroup, Up],
+        ALL_COMMITS_OF_A_FILE,
+    ];
+    for way in ways {
+        let mut session = open_page(("float.lua", way), 80, 24);
+        assert_eq!(said_by_history(&mut session), HERE_ALREADY, "{way:?}");
+    }
+    let mut without_a_row = with_changes(World::new(), vec![]);
+    without_a_row.file_history = vec![];
+    let mut session = open_found(without_a_row, 80, 24);
+    assert_eq!(said_by_history(&mut session), HERE_ALREADY);
+
+    session.press(Back);
+    session.hold = true;
+    session.press(Open);
+    session.held.clear();
+    session.elapsed = Duration::from_millis(60);
+    assert_eq!(session.lines()[2], "    Loading…");
+    assert_eq!(said_by_history(&mut session), HERE_ALREADY);
+}
+
+#[test]
+fn history_of_a_function_on_the_page_of_its_file_opens_what_right_opens() {
+    let mut world = with_functions(12);
+    world.overview.changes[3].old_path = Some(RepoPath::new("old.lua"));
+    let mut session = open_found(world, 80, 24);
+    session.press_all([NextGroup, NextGroup, Down]);
+    let before = session.lines();
+    let opened = opened_by(&mut session);
+    assert!(matches!(opened, Query::Function { .. }));
+    assert_eq!(asked_by_history(&mut session), [opened]);
+    session.answer_held();
+    let header = "  dotfiles › FUNCTION  toggle   line 35   .config/rex/float.lua";
+    assert_eq!(session.lines()[0], header);
+    session.press(Back);
+    assert_screen(session.lines(), before);
+}
+
+/// The file is renamed and that is not committed. Every commit of the function has it under the old name.
+#[test]
+fn history_of_a_function_or_of_its_diff_opens_the_page_of_its_file() {
+    let mut world = with_functions(12);
+    world.overview.changes[3].old_path = Some(RepoPath::new("old.lua"));
+    world.function.as_mut().unwrap().path = RepoPath::new("old.lua");
+    for way in [&[][..], &[Down], &[Last], &[Open], &[Down, Open, Down]] {
+        let mut session = open_a_function(world.clone(), 80, 24);
+        session.press_all(way.iter().copied());
+        let before = session.lines();
+        let asked = asked_by_history(&mut session);
+        assert_eq!(asked, page_of(FLOAT, "old.lua"), "{way:?}");
+        session.answer_held();
+        assert_eq!(session.lines()[0], "  dotfiles › .config/rex/float.lua");
+        session.press(Back);
+        assert_screen(session.lines(), before);
+    }
+}
+
+#[test]
+fn history_of_a_function_that_is_still_loading_opens_the_page_of_its_file() {
+    let mut session = open_found(with_functions(12), 80, 24);
+    session.press_all([NextGroup, NextGroup]);
+    session.hold = true;
+    session.press(Open);
+    session.held.clear();
+    session.elapsed = Duration::from_millis(60);
+    assert_eq!(session.lines()[2], "    Loading…");
+    let asked = asked_by_history(&mut session);
+    assert_eq!(asked, page_of(FLOAT, FLOAT));
+}
+
+/// What `H` lets git look for.
+fn looked_for(session: &mut Session) -> Origin {
+    match asked_by_history(session).as_slice() {
+        [Query::HistoryOf(origin)] => (**origin).clone(),
+        other => panic!("one question expected: {other:?}"),
+    }
+}
+
+/// HEAD can have such a file under another name, or never had it.
+#[test]
+fn history_of_a_file_from_any_other_list_is_looked_for() {
+    let between = |new| DiffRange::Between {
+        old: sha("cafe"),
+        new: sha(new),
+    };
+    let elsewhere = DiffRange::Uncommitted {
+        work_tree: "/home/mei/dotfiles/.bonsai/i13-herdrex-trial".into(),
+    };
+    let to_a_branch = &[NextGroup, NextGroup, Down, Down, Down, Open, NextGroup];
+    let cases: [(&[Action], &str, Option<&str>, DiffRange); 4] = [
+        (
+            &[NextGroup, Open, Down],
+            "new.lua",
+            Some("old.lua"),
+            DiffRange::Commit(sha("c710ad5")),
+        ),
+        (
+            to_a_branch,
+            "nvim/lua/plugins/ebi.lua",
+            None,
+            between("ebi"),
+        ),
+        (&[Last, Open], "src/tea.rs", None, elsewhere),
+        (&[Last, Open, Last], "src/tea.rs", None, between("07d7601")),
+    ];
+    for (way, path, old_path, range) in cases {
+        let mut world = World::new();
+        world.files[1] = ChangedFile {
+            old_path: Some(RepoPath::new("old.lua")),
+            ..file("new.lua", ChangeKind::Renamed, 1, 0)
+        };
+        let mut session = Session::open(world, 100, 34);
+        session.press_all(way.iter().copied());
+        let expected = Origin {
+            target: DiffTarget {
+                path: RepoPath::new(path),
+                old_path: old_path.map(RepoPath::new),
+                range,
+            },
+            line: None,
+            page: None,
+        };
+        let before = session.lines();
+        assert_eq!(looked_for(&mut session), expected);
+        session.answer_held();
+        assert!(session.lines()[0].contains("FUNCTION  toggle"));
+        session.press(Back);
+        assert_screen(session.lines(), before);
+    }
+}
+
+/// One line of each kind stands between two that did not change.
+#[test]
+fn history_of_a_line_is_looked_for_with_its_hunk_and_its_place_there() {
+    let mut patch = patch();
+    patch.hunks[1].lines = vec![
+        line(LineKind::Context, 40, 40, "}"),
+        line(LineKind::Removed, 41, 41, "fn close() {"),
+        line(LineKind::Added, 42, 41, "fn close(window: Window) {"),
+        line(LineKind::Added, 42, 42, "    window.close();"),
+        line(LineKind::Context, 42, 43, "}"),
+    ];
+    let lines = [
+        (0, 0, 0),
+        (3, 0, 3),
+        (4, 1, 0),
+        (5, 1, 1),
+        (6, 1, 2),
+        (7, 1, 3),
+        (8, 1, 4),
+    ];
+    for (downs, hunk, index) in lines {
+        let hunk = patch.hunks[hunk].clone();
+        let world = World {
+            patch: patch.clone(),
+            ..World::new()
+        };
+        let mut session = Session::open(world, 100, 34);
+        session.press_all([NextGroup, Open, Open]);
+        session.press_all(vec![Down; downs]);
+        assert!(session.selected().ends_with(hunk.lines[index].text.trim()));
+        let expected = Origin {
+            target: DiffTarget {
+                path: RepoPath::new(FLOAT),
+                old_path: None,
+                range: DiffRange::Commit(sha("c710ad5")),
+            },
+            line: Some(DiffLine { hunk, index }),
+            page: None,
+        };
+        assert_eq!(looked_for(&mut session), expected);
+    }
+}
+
+/// Otherwise a line without a function would lead to another copy of the page below. The file is renamed and
+/// that is not committed.
+#[test]
+fn history_of_a_line_names_the_page_of_the_file_that_the_diff_was_opened_from() {
+    let mut world = with_functions(12);
+    world.overview.changes[3].old_path = Some(RepoPath::new("old.lua"));
+    let page = FileName {
+        path: RepoPath::new(FLOAT),
+        committed_as: RepoPath::new("old.lua"),
+    };
+    for to_the_diff in [
+        &[Open][..],
+        &[NextGroup, Open],
+        &[NextGroup, NextGroup, Up, Open, Open],
+    ] {
+        let mut session = open_found(world.clone(), 100, 34);
+        session.press_all(to_the_diff.iter().copied());
+        let origin = looked_for(&mut session);
+        assert_eq!(origin.page, Some(page.clone()), "{to_the_diff:?}");
+        assert!(origin.line.is_some());
+    }
+}
+
+/// A diff without a line to select: a binary file, no differences, one that failed, and one that loads.
+#[test]
+fn history_of_a_diff_without_a_line_is_that_of_the_file() {
+    let binary = Patch {
+        notes: vec!["Binary files differ".into()],
+        ..Patch::default()
+    };
+    let answers = [
+        Some(Ok(binary)),
+        Some(Ok(Patch::default())),
+        Some(Err(failure())),
+        None,
+    ];
+    for answer in answers {
+        let open = |way| {
+            let mut session = open_page(way, 100, 34);
+            session.hold = true;
+            session.press(Open);
+            match answer.clone() {
+                Some(Ok(patch)) => session.world.patch = patch,
+                Some(Err(failure)) => session.world.failure = Some(failure),
+                None => session.held.clear(),
+            }
+            session.answer_held();
+            session.elapsed = Duration::from_millis(60);
+            session
+        };
+        let mut from_a_commit = open(("", &[NextGroup, Open]));
+        let origin = looked_for(&mut from_a_commit);
+        assert_eq!(origin.target.path, RepoPath::new(FLOAT));
+        assert_eq!((origin.line, origin.page), (None, None), "{answer:?}");
+
+        for to_the_file in [&[Open][..], ALL_COMMITS_OF_A_FILE] {
+            let mut session = open(("float.lua", to_the_file));
+            assert_eq!(said_by_history(&mut session), HERE_ALREADY, "{answer:?}");
+        }
+    }
+}
+
+/// The diff of a change that is not committed, with the second line of its second hunk selected.
+fn open_a_line(world: World, height: u16) -> Session {
+    let mut session = Session::open(world, 80, height);
+    session.press_all([Down, Down, Down, Open, NextGroup, Down]);
+    assert_eq!(session.selected(), "41 + // end");
+    session
+}
+
+/// The page comes with what it shows, so it is never empty and asks for nothing.
+#[test]
+fn history_of_a_line_opens_the_page_of_its_function_with_its_commits() {
+    let mut session = open_a_line(World::new(), 24);
+    let before = session.lines();
+    looked_for(&mut session);
+    session.answer_held();
+    let mut expected = screen(
+        80,
+        "
+  dotfiles › FUNCTION  toggle   line 35   .config/rex/float.lua
+───
+  COMMITS 3
+▎   ● feat(rex): float over the window ‖ 5183bda    2h
+    ● refactor(rex): move the float toggle ‖ 7f9ccd2    3h
+    ● feat(rex): toggle one window ‖ 1d0cf2a    4w
+",
+    );
+    expected.resize(22, String::new());
+    expected.extend(screen(
+        80,
+        "
+───
+  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
+    ));
+    assert_screen(session.lines(), expected);
+    assert!(session.held.is_empty(), "asked {:?}", session.held);
+    assert_eq!(session.app.deadline(session.now()), None);
+    session.press(Back);
+    assert_screen(session.lines(), before);
+}
+
+/// The repository with this answer to where a history is, and with functions in every file.
+fn leading_to(destination: Destination) -> World {
+    World {
+        destination: Ok(destination),
+        ..with_functions(12)
+    }
+}
+
+fn to_the_file(without: Option<&str>) -> Destination {
+    Destination::File {
+        file: file_name(FLOAT),
+        commits: numbered(12),
+        without: without.map(str::to_owned),
+    }
+}
+
+/// As on any page of a file, the functions come when they are found.
+#[test]
+fn history_of_a_line_outside_of_a_function_opens_the_page_of_its_file_with_its_commits() {
+    let mut session = open_a_line(leading_to(to_the_file(None)), 24);
+    let before = session.lines();
+    looked_for(&mut session);
+    session.answer_held();
+    let asked: Vec<_> = session.held.iter().map(|(_, query)| query).collect();
+    assert_eq!(asked, [&page_of(FLOAT, FLOAT)[1]]);
+    let lines = session.lines();
+    assert_eq!(lines[0], "  dotfiles › .config/rex/float.lua");
+    assert_eq!(lines[2], "  CHANGES 1");
+    assert!(lines[3].starts_with("▎   M  .config/rex/float.lua"));
+    assert_eq!(lines[5], "  COMMITS 12");
+    assert!(lines[6].starts_with("    ● feat(rex): float, part 12"));
+    assert_eq!(lines[14], "    Loading…");
+    assert!(lines[23].starts_with("  ↑↓ select"), "{lines:#?}");
+
+    session.answer_held();
+    let mut by_right = open_found(with_functions(12), 80, 24);
+    assert_screen(session.lines(), by_right.lines());
+    session.press(Back);
+    assert_screen(session.lines(), before);
+}
+
+#[test]
+fn history_twice_leads_from_a_line_to_its_function_and_to_its_file() {
+    let mut session = open_a_line(with_functions(12), 24);
+    let diff = session.lines();
+    session.press(History);
+    let function = session.lines();
+    let header = "  dotfiles › FUNCTION  toggle   line 35   .config/rex/float.lua";
+    assert_eq!(function[0], header);
+    session.press(History);
+    let mut by_right = open_found(with_functions(12), 80, 24);
+    assert_screen(session.lines(), by_right.lines());
+    session.press(Back);
+    assert_screen(session.lines(), function);
+    session.press(Back);
+    assert_screen(session.lines(), diff);
+}
+
+#[test]
+fn a_page_that_history_has_opened_shows_what_a_refresh_brings() {
+    let mut session = open_a_line(with_functions(12), 24);
+    session.press_all([History, Down]);
+    let selected = session.selected();
+    let detail = session.world.function.as_mut().unwrap();
+    detail.function = function("switch", 41, 66);
+    let new = FunctionCommit {
+        commit: commit("abcdef0", MINUTE, "refactor(rex): call it a switch"),
+        nth: 0,
+        own_lines: None,
+    };
+    detail.commits.insert(0, new);
+    session.refresh();
+    let lines = session.lines();
+    let header = "  dotfiles › FUNCTION  switch   line 41   .config/rex/float.lua";
+    assert_eq!(lines[0], header);
+    assert!(lines[3].contains("call it a switch"));
+    assert_eq!(session.selected(), selected);
+}
+
+/// Beside `100%` a message has the least room, and each fits whole into 80 columns.
+#[test]
+fn what_git_finds_out_about_a_history_is_said_in_the_footer() {
+    let without = || Some("toggle".to_owned());
+    for (destination, opens, text) in [
+        (
+            to_the_file(Some("toggle")),
+            true,
+            "This function is not in the last commit: toggle",
+        ),
+        (
+            Destination::Here { without: without() },
+            false,
+            "This function is not in the last commit: toggle",
+        ),
+        (
+            Destination::Here { without: None },
+            false,
+            "No function on this line, and you came from the history of its file",
+        ),
+        (
+            Destination::Nowhere,
+            false,
+            "No history here: HEAD never had this file",
+        ),
+    ] {
+        let mut session = open_a_line(leading_to(destination), 10);
+        session.press(Last);
+        let before = session.lines();
+        assert!(before[9].ends_with("100%"));
+        session.press(History);
+        let lines = session.lines();
+        assert_eq!(message_in(&lines[9]), text);
+        assert!(lines[9].ends_with('%'));
+        assert_eq!(session.style_at(text).fg, Some(Color::Indexed(8)));
+        if opens {
+            assert_eq!(lines[2], "  CHANGES 1");
+            session.press(Back);
+        }
+        assert_eq!(session.lines()[..9], before[..9]);
+        session.elapsed = Duration::from_millis(1800);
+        assert_screen(session.lines(), before);
+    }
+}
+
+/// git looks into commits and does not know the new name. The page is the one that a search opens, also after a
+/// refresh.
+#[test]
+fn history_of_a_file_that_is_renamed_without_a_commit_opens_under_its_new_name() {
+    let seen = functions().swap_remove(1);
+    let [path, committed_as] = [FLOAT, "old.lua"].map(RepoPath::new);
+    let of_the_function = Query::Function {
+        path,
+        committed_as,
+        seen: seen.clone(),
+    };
+    let of_the_file = page_of(FLOAT, "old.lua").to_vec();
+    for (destination, header, expected) in [
+        (
+            Destination::Function {
+                file: file_name("old.lua"),
+                seen,
+                detail: function_detail(),
+            },
+            "  dotfiles › FUNCTION  toggle   line 35   .config/rex/float.lua",
+            vec![of_the_function],
+        ),
+        (
+            Destination::File {
+                file: file_name("old.lua"),
+                commits: numbered(12),
+                without: None,
+            },
+            "  dotfiles › .config/rex/float.lua",
+            of_the_file.clone(),
+        ),
+        // It has both names already, and what had its new one before is another file.
+        (
+            Destination::File {
+                file: FileName {
+                    path: RepoPath::new(FLOAT),
+                    committed_as: RepoPath::new("old.lua"),
+                },
+                commits: numbered(12),
+                without: None,
+            },
+            "  dotfiles › .config/rex/float.lua",
+            of_the_file,
+        ),
+    ] {
+        let mut world = leading_to(destination);
+        world.overview.changes[3].old_path = Some(RepoPath::new("old.lua"));
+        world.overview.changes.push(ChangedFile {
+            old_path: Some(RepoPath::new(FLOAT)),
+            ..file("window.lua", ChangeKind::Renamed, 0, 0)
+        });
+        let mut session = Session::open(world, 80, 24);
+        session.press_all([NextGroup, Open, Open, History]);
+        assert_eq!(session.lines()[0], header);
+        session.hold = true;
+        session.refresh();
+        let asked = session.held.iter().map(|(_, query)| query.clone());
+        let asked: Vec<_> = asked.filter(|query| *query != Query::Overview).collect();
+        assert_eq!(asked, expected);
+    }
+}
+
+#[test]
+fn history_with_japanese_names_keeps_the_header_and_the_right_column() {
+    let path = "縁側/広縁の使い方.lua";
+    let function = function("縁側を開く", 8, 31);
+    let mut detail = function_detail();
+    detail.function = function.clone();
+    detail.commits[0].commit.subject = "広縁を開け閉めする".into();
+    let to_the_function = Destination::Function {
+        file: file_name(path),
+        seen: SeenFunction {
+            version: sha("f10a7"),
+            function,
+        },
+        detail,
+    };
+    let mut commits = numbered(2);
+    commits[0].commit.subject = "ﾌﾟﾛｸﾞﾗﾑを縁側へ".into();
+    let to_the_file = Destination::File {
+        file: file_name(path),
+        commits,
+        without: Some("縁側を閉じる".into()),
+    };
+    for (destination, top, footer) in [
+        (
+            to_the_function,
+            "
+  dotfiles › FUNCTION  縁側を開く   line 8   縁側/広縁の使い方.lua
+───
+  COMMITS 3
+▎   ● 広縁を開け閉めする ‖ 5183bda    2h
+    ● refactor(rex): move the float toggle ‖ 7f9ccd2    3h",
+            "  ↑↓ select   → open   ← back   / search   ? keys   y copy   q close",
+        ),
+        (
+            to_the_file,
+            "
+  dotfiles › 縁側/広縁の使い方.lua
+───
+  COMMITS 2
+▎   ● ﾌﾟﾛｸﾞﾗﾑを縁側へ ‖ 0000002    2d
+    ● feat(rex): float, part 1 ‖ 0000001    3d",
+            "  This function is not in the last commit: 縁側を閉じる",
+        ),
+    ] {
+        let mut session = open_a_line(leading_to(destination), 24);
+        session.press(History);
+        let mut lines = session.lines();
+        assert_eq!(lines.pop().unwrap(), footer);
+        assert_screen(lines[..5].to_vec(), screen(80, top));
+    }
+}
+
+/// The list of changes knows what the last commit calls the file, so git has nothing to look for. The page
+/// of the worktree hiroen was opened in has the same rows.
+#[test]
+fn history_opens_the_page_of_a_file_that_is_changed_here_at_once() {
+    let renamed = ChangedFile {
+        old_path: Some(RepoPath::new("old.lua")),
+        ..file("new.lua", ChangeKind::Renamed, 1, 0)
+    };
+    let changes = vec![
+        file("docs/rex.md", ChangeKind::Modified, 7, 1),
+        file("gone.lua", ChangeKind::Deleted, 0, 9),
+        renamed,
+        file("git.lua", ChangeKind::Untracked, 21, 0),
+    ];
+    let names = [
+        ("docs/rex.md", "docs/rex.md"),
+        ("gone.lua", "gone.lua"),
+        ("new.lua", "old.lua"),
+        ("git.lua", "git.lua"),
+    ];
+    for way in [&[][..], &[NextGroup, NextGroup, NextGroup, Open]] {
+        for (downs, (path, committed_as)) in names.into_iter().enumerate() {
+            let world = with_changes(World::new(), changes.clone());
+            let mut session = Session::open(world, 80, 24);
+            session.press_all(way.iter().copied());
+            session.press_all(vec![Down; downs]);
+            let before = session.lines();
+            let asked = asked_by_history(&mut session);
+            assert_eq!(asked, page_of(path, committed_as));
+            session.answer_held();
+            assert_eq!(session.lines()[0], format!("  dotfiles › {path}"));
+            session.press(Back);
+            assert_screen(session.lines(), before);
+        }
+    }
+}
+
+const LOOKING: &str = "Looking for the history…";
+
+/// A line of a diff whose history git is looking for.
+fn look_for_a_line(world: World) -> Session {
+    let mut session = open_a_line(world, 24);
+    looked_for(&mut session);
+    session
+}
+
+/// Most answers come sooner, and a note that only flashes would be noise.
+#[test]
+fn the_footer_says_after_200_ms_that_hiroen_is_looking_for_a_history() {
+    let mut session = look_for_a_line(World::new());
+    let before = session.lines();
+    assert!(before[23].starts_with("  ↑↓ select"));
+    let shows_at = session.start + Duration::from_millis(200);
+    assert_eq!(session.app.deadline(session.now()), Some(shows_at));
+    session.elapsed = Duration::from_millis(199);
+    assert_screen(session.lines(), before.clone());
+
+    session.elapsed = Duration::from_millis(200);
+    let lines = session.lines();
+    assert_eq!(lines[23], format!("  {LOOKING}"));
+    assert_eq!(lines[..23], before[..23]);
+    assert_eq!(session.style_at(LOOKING).fg, Some(Color::Indexed(8)));
+    assert_eq!(session.app.deadline(session.now()), None);
+
+    session.press(Copy);
+    let copied = "  Copied .config/rex/float.lua:41";
+    assert_eq!(session.lines()[23], copied);
+    session.elapsed += Duration::from_millis(1800);
+    assert_eq!(session.lines()[23], format!("  {LOOKING}"));
+
+    session.answer_held();
+    let lines = session.lines();
+    assert!(lines[0].starts_with("  dotfiles › FUNCTION  toggle"));
+    assert!(lines[23].starts_with("  ↑↓ select"), "{}", lines[23]);
+}
+
+/// The page above is that of the same row or of the next one.
+#[test]
+fn a_history_does_not_open_over_another_page() {
+    for to_the_page in [&[Open][..], &[Down, Open]] {
+        let mut session = Session::open(World::new(), 100, 34);
+        session.press_all([NextGroup, Open]);
+        looked_for(&mut session);
+        session.hold = false;
+        session.press_all(to_the_page.iter().copied());
+        session.elapsed = Duration::from_millis(200);
+        let diff = session.lines();
+        assert!(diff[2].starts_with("    @@ 9"));
+        assert!(diff[33].starts_with("  ↑↓ select"), "{}", diff[33]);
+        session.answer_held();
+        assert_screen(session.lines(), diff);
+        session.press_all([Back, First]);
+        let lines = session.lines();
+        assert!(lines[0].contains("COMMIT  c710ad5"), "{}", lines[0]);
+        assert!(lines[33].starts_with("  ↑↓ select"), "{}", lines[33]);
+    }
+}
+
+#[test]
+fn a_history_opens_when_the_person_is_back_on_its_row_from_another_page() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([NextGroup, Open]);
+    let commit = session.lines();
+    looked_for(&mut session);
+    session.hold = false;
+    session.press_all([Open, Back]);
+    session.elapsed = Duration::from_millis(200);
+    assert_eq!(session.lines()[33], format!("  {LOOKING}"));
+    session.answer_held();
+    assert!(session.lines()[0].contains("FUNCTION  toggle"));
+    session.press(Back);
+    assert_screen(session.lines(), commit);
+}
+
+/// The selected row is one of those that the search leaves, and not the one from before.
+#[test]
+fn a_history_opens_over_a_search_and_left_leads_back_to_it() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([NextGroup, Open]);
+    search(&mut session, "rex.md");
+    let before = session.lines();
+    let origin = looked_for(&mut session);
+    assert_eq!(origin.target.path, RepoPath::new("docs/rex.md"));
+    session.answer_held();
+    assert!(session.lines()[0].contains("FUNCTION  toggle"));
+    session.press(Back);
+    assert_screen(session.lines(), before);
+    assert!(session.app.is_typing());
+
+    session.press_all([Leave, First]);
+    search(&mut session, "rex");
+    looked_for(&mut session);
+    session.press(Down);
+    let moved = session.lines();
+    session.answer_held();
+    assert_screen(session.lines(), moved);
+}
+
+/// The second one on the same row asks nothing. On another row it is a new question, and the answer to the
+/// first does not count any more.
+#[test]
+fn history_twice_asks_once_on_one_row_and_again_on_another() {
+    let mut session = look_for_a_line(World::new());
+    let before = session.lines();
+    let (first, _) = session.held[0];
+    session.press(History);
+    session.press_all([Up, Down, History]);
+    assert_eq!(session.held.len(), 1);
+
+    session.elapsed = Duration::from_millis(150);
+    session.press_all([Down, History]);
+    assert_eq!(session.held.len(), 2);
+    let (second, _) = session.held[1];
+    assert!(!session.app.wants(first) && session.app.wants(second));
+    let shows_at = session.start + Duration::from_millis(350);
+    assert_eq!(session.app.deadline(session.now()), Some(shows_at));
+    let question = session.held.pop();
+    session.answer_held();
+    assert_eq!(session.lines()[0], before[0]);
+
+    session.held.extend(question);
+    session.answer_held();
+    assert!(session.lines()[0].contains("FUNCTION  toggle"));
+    session.press(Back);
+    assert_eq!(session.selected(), "42 + // of file");
+}
+
+fn asks_for_a_history(query: &Query) -> bool {
+    matches!(query, Query::HistoryOf(_))
+}
+
+/// Whichever answer comes first, each does what it does without the other.
+#[test]
+fn a_refresh_beside_a_question_about_a_history_changes_neither() {
+    for history_comes_first in [true, false] {
+        let mut session = look_for_a_line(World::new());
+        session.press(Refresh);
+        assert_eq!(session.held.len(), 3, "the diff and the overview too");
+        let header = |session: &mut Session| session.lines().swap_remove(0);
+        session.answer_only(|query| asks_for_a_history(query) == history_comes_first);
+        let has_opened = header(&mut session).contains("FUNCTION  toggle");
+        assert_eq!(has_opened, history_comes_first);
+        assert_eq!(session.app.is_refreshing(), history_comes_first);
+        if !history_comes_first {
+            assert_eq!(session.lines()[23], "  Refreshed");
+        }
+
+        session.answer_held();
+        assert!(header(&mut session).contains("FUNCTION  toggle"));
+        assert!(!session.app.is_refreshing());
+        session.press(Back);
+        assert_eq!(session.selected(), "41 + // end");
+    }
+}
+
+/// The file is as in the last commit again. Another row is selected then, which nobody has asked about.
+#[test]
+fn a_refresh_that_takes_the_row_away_takes_the_question_with_it() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Last, Open]);
+    looked_for(&mut session);
+    session.world.elsewhere = vec![];
+    session.refresh();
+    session.answer_only(|query| !asks_for_a_history(query));
+    session.elapsed = Duration::from_millis(200);
+    let lines = session.lines();
+    assert_eq!(lines[2], "  CHANGES 0");
+    assert!(lines[33].starts_with("  ↑↓ select"), "{}", lines[33]);
+    session.answer_held();
+    assert_screen(session.lines(), lines);
+}
+
+/// With the patch its first line is selected, and nobody has moved. `H` on that line is another question.
+#[test]
+fn a_diff_that_gets_its_lines_meanwhile_keeps_the_question_about_its_file() {
+    let cases: [(&[Action], bool, usize); 3] =
+        [(&[], true, 1), (&[Down], false, 1), (&[History], true, 2)];
+    for (meanwhile, opens, questions) in cases {
+        let mut session = Session::open(World::new(), 100, 34);
+        session.press_all([NextGroup, Open]);
+        session.hold = true;
+        session.press_all([Open, History]);
+        session.answer_only(|query| !asks_for_a_history(query));
+        assert!(session.lines()[2].starts_with("    @@ 9"));
+        session.press_all(meanwhile.iter().copied());
+        assert_eq!(session.held.len(), questions);
+        session.answer_held();
+        let has_opened = session.lines()[0].contains("FUNCTION  toggle");
+        assert_eq!(has_opened, opens, "{meanwhile:?}");
+    }
+}
+
+/// It can be about another row, such as that there is no history.
+#[test]
+fn history_takes_away_what_was_said_before() {
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press_all([Last, Open, NextGroup]);
+    assert_eq!(said_by_history(&mut session), NO_FILE);
+    session.press(First);
+    assert_eq!(session.lines()[33], format!("  {NO_FILE}"));
+    looked_for(&mut session);
+    assert!(session.lines()[33].starts_with("  ↑↓ select"));
+    session.answer_held();
+    assert!(session.lines()[33].starts_with("  ↑↓ select"));
+}
+
+const REASON: &str = "  git status: fatal: bad index fatal: ␛[31mgiving up";
+
+/// As for functions that cannot be read. It is no matter of the row, so another one does not hide it.
+#[test]
+fn a_history_that_git_cannot_find_out_is_explained_in_the_footer_until_a_refresh_works() {
+    for meanwhile in [&[][..], &[Down], &[Help]] {
+        let mut session = look_for_a_line(World::new());
+        session.world.destination = Err(failure());
+        session.press_all(meanwhile.iter().copied());
+        let before = session.lines();
+        session.answer_held();
+        let lines = session.lines();
+        assert!(lines[23].starts_with(REASON), "{}", lines[23]);
+        assert_eq!(lines[..23], before[..23]);
+        session.elapsed = Duration::from_secs(60);
+        assert_eq!(session.lines()[23], lines[23]);
+        session.hold = false;
+        session.refresh();
+        assert_screen(session.lines(), before);
+    }
+}
+
+/// An error can stay for long, and then nobody would know that the key has done something.
+#[test]
+fn the_note_that_hiroen_is_looking_for_a_history_goes_before_an_error() {
+    let mut session = open_a_line(World::new(), 24);
+    session.world.failure = Some(failure());
+    session.refresh();
+    assert_eq!(session.lines()[23], REASON);
+    session.world.failure = None;
+    looked_for(&mut session);
+    session.elapsed = Duration::from_millis(199);
+    assert_eq!(session.lines()[23], REASON);
+    session.elapsed = Duration::from_millis(200);
+    assert_eq!(session.lines()[23], format!("  {LOOKING}"));
+    session.answer_held();
+    let lines = session.lines();
+    assert!(lines[0].contains("FUNCTION  toggle"));
+    assert_eq!(lines[23], REASON);
+}
+
+/// The refresh has started before and does not ask for it, so its end says nothing about it.
+#[test]
+fn a_refresh_that_ends_does_not_take_away_why_a_history_was_not_found() {
+    let mut session = look_for_a_line(World::new());
+    session.world.destination = Err(failure());
+    session.refresh();
+    session.answer_only(asks_for_a_history);
+    assert!(session.app.is_refreshing());
+    assert_eq!(session.lines()[23], REASON);
+    session.answer_held();
+    assert!(!session.app.is_refreshing());
+    assert_eq!(session.lines()[23], REASON);
+    session.hold = false;
+    session.refresh();
+    assert!(session.lines()[23].starts_with("  ↑↓ select"));
+}
+
+/// Left leads back to the row where `H` was pressed, so nothing opens from another one, and not later either.
+/// The footer says as long as something would open that hiroen is looking for it.
+#[test]
+fn a_history_opens_only_where_the_person_has_asked_for_it() {
+    let cases: [(&[Action], bool, &[Action]); 9] = [
+        (&[], true, &[]),
+        (&[Down], false, &[Up]),
+        (&[Down, Up], true, &[]),
+        (&[Help], false, &[Help]),
+        (&[Help, Down, Help], true, &[]),
+        (&[Back], false, &[Open]),
+        (&[NextGroup, Down, Down], false, &[Up]),
+        // From the last line of the diff.
+        (&[PageDown, PageUp, NextGroup, Down], true, &[]),
+        (&[First], false, &[NextGroup, Down]),
+    ];
+    for (meanwhile, opens, to_the_line) in cases {
+        let mut session = look_for_a_line(World::new());
+        let (load, _) = session.held[0];
+        session.press_all(meanwhile.iter().copied());
+        let wakes = session.app.deadline(session.now()).is_some();
+        assert_eq!(wakes, opens, "{meanwhile:?}");
+        session.elapsed = Duration::from_millis(200);
+        let before = session.lines();
+        let is_looking = before[23] == format!("  {LOOKING}");
+        assert_eq!(is_looking, opens, "{meanwhile:?}");
+        assert_eq!(session.app.wants(load), !meanwhile.contains(&Back));
+
+        session.answer_held();
+        assert!(!session.app.wants(load));
+        let after = session.lines();
+        let has_opened = after[0].starts_with("  dotfiles › FUNCTION  toggle");
+        assert_eq!(has_opened, opens, "{meanwhile:?}");
+        if !opens {
+            assert_screen(after, before);
+            session.hold = false;
+            session.press_all(to_the_line.iter().copied());
+            let lines = session.lines();
+            assert!(lines[0].starts_with("  dotfiles › .config/rex/float.lua"));
+            assert!(lines[23].starts_with("  ↑↓ select"), "{}", lines[23]);
+        }
     }
 }

@@ -370,22 +370,43 @@ pub(super) fn paths(output: &[u8]) -> Result<Vec<RepoPath>, Malformed> {
     Ok(paths)
 }
 
-/// The files of `git ls-tree -z`, each with the object name of its content. A folder, a symbolic link
-/// and a submodule are none.
-pub(super) fn tree_files(output: &[u8]) -> Result<Vec<(RepoPath, Sha)>, Malformed> {
+/// An entry of `git ls-tree`.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct TreeEntry {
+    pub(super) path: RepoPath,
+    pub(super) object: Sha,
+    pub(super) kind: EntryKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EntryKind {
+    File,
+    Folder,
+    LinkOrSubmodule,
+}
+
+/// `git ls-tree -z`
+pub(super) fn tree_entries(output: &[u8]) -> Result<Vec<TreeEntry>, Malformed> {
     let mut fields = Fields::new(output);
-    let mut files = Vec::new();
+    let mut entries = Vec::new();
     while !fields.is_empty() {
         let entry = fields.next()?;
         // `<mode> <type> <object> TAB <path>`
         let tab = entry.iter().position(|&byte| byte == b'\t');
         let (entry, name) = entry.split_at(tab.ok_or_else(|| malformed(entry))?);
         let [mode, _, object] = columns(entry)?;
-        if mode.starts_with(b"100") {
-            files.push((path(&name[1..]), Sha::new(text(object))));
-        }
+        entries.push(TreeEntry {
+            path: path(&name[1..]),
+            object: Sha::new(text(object)),
+            kind: match mode {
+                b"040000" => EntryKind::Folder,
+                b"120000" | b"160000" => EntryKind::LinkOrSubmodule,
+                _ if mode.starts_with(b"100") => EntryKind::File,
+                _ => return Err(malformed(entry)),
+            },
+        });
     }
-    Ok(files)
+    Ok(entries)
 }
 
 /// Commits without their refs, which git log does not know as exactly as for-each-ref does.

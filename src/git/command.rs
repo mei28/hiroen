@@ -47,6 +47,14 @@ pub(super) enum Read<'a> {
         tip: &'a Sha,
         path: &'a RepoPath,
     },
+    /// The commits of `tip` that touched this name, or something in the folder with it, and renamed or
+    /// deleted a file. Newest first, each with all files it renamed or deleted: only the whole commit
+    /// tells where a file went that is gone under its name. A merge is compared with its first parent.
+    Removals {
+        tip: &'a Sha,
+        name: &'a RepoPath,
+        limit: Option<usize>,
+    },
     /// The commits of `tip` that changed these lines of a file, past its renames and up to the one that
     /// added them. Not those that only moved them.
     LinesLog {
@@ -203,7 +211,7 @@ const PATCH_OPTIONS: [&str; 3] = ["--patch", "--unified=3", "--inter-hunk-contex
 /// where it is asked for lines.
 const AS_TEXT: &str = "--text";
 
-/// `git show` compares a merge with all parents at once, and a root commit with nothing only
+/// git compares a merge with all parents at once or not at all, and a root commit with nothing only
 /// when the configuration says so.
 const COMMIT_OPTIONS: [&str; 2] = ["--diff-merges=first-parent", "--root"];
 
@@ -288,6 +296,19 @@ impl Read<'_> {
                 words(["--diff-merges=combined", "--root"]),
                 words(["--raw", "--end-of-options", tip.as_str(), "--"]),
                 names(&[path]),
+            ]
+            .concat(),
+            Read::Removals { tip, name, limit } => [
+                words(["log", "-z", COMMIT_FORMAT]),
+                at_most(limit),
+                words(DIFF_OPTIONS),
+                // The first also lists what only a branch did that was merged.
+                words(COMMIT_OPTIONS),
+                words(["--full-diff", "--diff-filter=DR", "--raw"]),
+                // The configuration can turn it on for a single name, and git then fails.
+                words(["--no-follow"]),
+                words(["--end-of-options", tip.as_str(), "--"]),
+                names(&[name]),
             ]
             .concat(),
             // git lists branch by branch otherwise, and not by date as it does without `-L`.
@@ -408,15 +429,20 @@ impl Read<'_> {
 }
 
 fn log(tip: &str, without: Option<&Sha>, limit: Option<usize>) -> Vec<OsString> {
-    let limit = limit.map(|limit| format!("--max-count={limit}"));
     let without = without.map(|commit| format!("^{}", commit.as_str()));
     words(["log", "-z", "--no-color", COMMIT_FORMAT])
         .into_iter()
-        .chain(limit.map(OsString::from))
+        .chain(at_most(limit))
         .chain(words(["--end-of-options", tip]))
         .chain(without.map(OsString::from))
         .chain(words(["--"]))
         .collect()
+}
+
+/// The option for so many commits, or none.
+fn at_most(limit: Option<usize>) -> Vec<OsString> {
+    let limit = limit.map(|limit| format!("--max-count={limit}"));
+    limit.into_iter().map(OsString::from).collect()
 }
 
 fn diff<const N: usize>(

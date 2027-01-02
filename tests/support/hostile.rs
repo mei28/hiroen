@@ -21,7 +21,8 @@ use std::{
 use hiroen::{
     git::{GitError, Repository},
     model::{
-        Answer, ChangeKind, ChangedFile, DiffRange, DiffTarget, Lineage, Query, RepoPath, Sha,
+        Answer, ChangeKind, ChangedFile, DiffLine, DiffRange, DiffTarget, LineKind, Lineage,
+        Origin, Patch, Query, RepoPath, Sha,
     },
 };
 
@@ -399,11 +400,49 @@ pub fn ask_everything(repository: &Repository) -> Vec<(Query, Result<Answer, Git
                     })
                 }));
             }
-            Ok(Answer::Diff(_)) | Err(_) => {}
+            Ok(Answer::Diff(patch)) => {
+                let Query::Diff(target) = &query else {
+                    panic!("{query:?} has no diff");
+                };
+                left.extend(histories_from(target, patch));
+            }
+            Ok(Answer::HistoryOf(_)) | Err(_) => {}
         }
         answers.push((query, answer));
     }
     answers
+}
+
+/// What a person can ask from the diff of a file: where its history is, and that of the first line of each
+/// kind. The diff of a function has its page below it.
+fn histories_from(target: &DiffTarget, patch: &Patch) -> Vec<Query> {
+    if matches!(target.range, DiffRange::Function { .. }) {
+        return Vec::new();
+    }
+    let lines: Vec<_> = patch
+        .hunks
+        .iter()
+        .flat_map(|hunk| (0..hunk.lines.len()).map(move |index| (hunk, index)))
+        .collect();
+    let first = |kind| {
+        let mut lines = lines.iter();
+        let (hunk, index) = lines.find(|(hunk, index)| hunk.lines[*index].kind == kind)?;
+        Some(DiffLine {
+            hunk: (*hunk).clone(),
+            index: *index,
+        })
+    };
+    let kinds = [LineKind::Added, LineKind::Removed, LineKind::Context];
+    let lines = kinds.into_iter().filter_map(first).map(Some);
+    let origin = |line| Origin {
+        target: target.clone(),
+        line,
+        page: None,
+    };
+    let origins = [None].into_iter().chain(lines).map(origin);
+    origins
+        .map(|origin| Query::HistoryOf(origin.into()))
+        .collect()
 }
 
 /// What the page of a file asks.

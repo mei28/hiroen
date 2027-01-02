@@ -237,8 +237,10 @@ the worktree, and git fails instead. This has two costs:
 - `Ctrl-C` always stands beside `close`, because no file can take it away. Any other action without a key
   says `no key`.
 - `Esc` closes the list on the first screen too, where it otherwise closes hiroen.
-- The list has 21 rows since `search` is one of them, and a terminal of 24 lines shows 20 of a page. There, and
-  in a smaller one, it scrolls. `help` is the row below the edge, and whoever sees the list has just used it.
+- The list has 22 rows, and a terminal of 24 lines shows 20 of a page. There, and in a smaller one, it scrolls.
+  `search` and `help` are the rows below the edge. The footer of most pages names both, and whoever sees the list
+  has just used `help`. `history` stands beside `open` and so above the edge, because most footers have no room
+  for it.
 - `? keys` took the place of `Tab next section` in the footer. With both, the standard hints of an opened
   page take 74 columns. A terminal of 80 columns has 70 for them beside `100%`, so the end of `q close`
   would be cut. `Tab` is in the list.
@@ -274,7 +276,6 @@ the worktree, and git fails instead. This has two costs:
   what it was before.
 - The hidden cursor stands at the end of the text, for terminals that show there what an input method is still
   composing. The place of the cursor is tested. It was not tried with an input method.
-- The list of keys has 21 rows with `search`, one more than a terminal of 24 lines shows, so it scrolls there.
 
 ## The history of a file
 
@@ -341,31 +342,42 @@ the same two series had medians of 93 and 96 ms.
 - The search counts in the CPU time of a refresh that runs beside it, as the coloring of a diff does. By the
   rule of 100 times the CPU time, one of 0.4 s lets the next refresh wait 40 seconds. This follows from the
   code and was not measured. `r` reads at once.
-- In a file above 512 KiB hiroen looks for no functions. The time follows the amount of text. This much took
-  0.8 s in Rust and 3.7 s in TypeScript, and has 10,000 lines or more.
+- A long file is read in several parts at the same time. What a line is depends on all lines above it, but most
+  functions leave behind what they found. So a part starts at a line without an indentation below an empty one, and
+  the next parts are read as if the same things were open at the start of each, such as nothing or a namespace.
+  From the first part that is not so they are read again. At first one part is read, then 4 and then 16 at once, and
+  after a wrong guess one again.
+- So the result is that of reading the lines one after the other. Both ways found the same functions in 1,088 source
+  files (`.rs`, `.py`, `.go`, `.js`, `.ts`, `.tsx`, `.lua`, `.c`, `.h`, `.cc`, `.cpp`, `.hpp`).
+- It costs more processor time than one core needs: 0.53 s and not 0.35 for 4,000 lines of Rust, and 0.87 s and not
+  0.50 where a namespace starts and ends in the middle. One core is left free, or else a key takes up to 30 ms
+  meanwhile. A file that is one long class has no place to start a part, and takes as long as on one core.
+- In a file above 512 KiB hiroen looks for no functions. The time follows the amount of text. On one core this
+  much took 0.8 s in Rust and 3.7 s in TypeScript, and has 10,000 lines or more.
 
 ### What the functions cost
 
-Measured on 2027-01-01 on an Apple M2 with git 2.56.1, in two repositories made for it with `git
+Measured on 2027-01-02 on an Apple M2 with git 2.56.1, in two repositories made for it with `git
 fast-import`. Both have 5,166 commits, 83 of them merges, and two Rust files with 502 and 100 commits.
 `cargo bench --bench latency -- <path> <file> <function>`, 20 runs, 120 columns and 40 rows, load average 5
-to 10, from the key to the frame that has the answer, median and max:
+to 8, from the key to the frame that has the answer, median and max:
 
 | | 2,400 files, 1,000 lines | 2,400 files, 8,000 lines | 20,000 files, 1,000 lines | 20,000 files, 8,000 lines |
 |---|---|---|---|---|
-| `→` on the file, to its commits | 93 and 131 ms | 83 and 92 ms | 107 and 286 ms | 84 and 95 ms |
-| the same key, to its functions | 144 and 212 ms | 638 and 661 ms | 146 and 337 ms | 640 and 669 ms |
-| `↓` between the two | 0.1 and 0.2 ms | 0.2 and 0.2 ms | 0.1 and 0.3 ms | 0.1 and 0.2 ms |
-| `→` on a function, to its commits | 110 and 142 ms | 108 and 115 ms | 113 and 152 ms | 113 and 122 ms |
-| `→` on its newest commit | 26 and 27 ms | 75 and 80 ms | 26 and 33 ms | 96 and 104 ms |
+| `→` on the file, to its commits | 96 and 98 ms | 89 and 94 ms | 98 and 117 ms | 90 and 97 ms |
+| the same key, to its functions | 111 and 116 ms | 258 and 264 ms | 98 and 117 ms | 271 and 285 ms |
+| `↓` between the two | 0.2 and 0.3 ms | 0.1 and 0.2 ms | 0.2 and 0.3 ms | 0.2 and 0.6 ms |
+| `→` on a function, to its commits | 108 and 112 ms | 107 and 127 ms | 114 and 228 ms | 116 and 118 ms |
+| `→` on its newest commit | 24 and 27 ms | 88 and 95 ms | 27 and 28 ms | 99 and 102 ms |
 
-Only the 286 ms are above the 200 that the commits of a file may take. In 40 more runs of that column the
-longest took 120.
+The day before, when one core read a file from its first line to its last, the functions of the 8,000 lines took 638
+and 640 ms (median). Without the screen the search alone then took about 650 ms, and 222 ms in parts. After a
+pause of 0.3 seconds the 1,000 lines took 110 ms in one piece and 68 in parts. Without the pause it was 64 ms in
+one piece, so a processor that has rested is slower at first. A person who looks at a page before the next key
+always meets it like that.
 
-So the functions came 39 to 51 ms after the commits in a file of 1,000 lines, and 555 to 556 ms after them in
-one of 8,000. That is the time of the search for functions: without the screen, the answer alone took 584 ms
-for the 8,000 lines the first time, and 13 ms when the version was known. The search runs on one core. The
-language matters. On public sources 8,000 lines took 0.34 s in Go, 0.43 in Rust, 0.49 in Python, 0.86 in C++
+In the file of this test every function starts at the left margin, so it can be cut in many places. The language
+matters too. On public sources 8,000 lines took one core 0.34 s in Go, 0.43 in Rust, 0.49 in Python, 0.86 in C++
 and 1.9 in TypeScript (median of 5 runs).
 
 The page of a function is the time of `git log -L`, which walks all commits. Alone it took 108 ms, at most 117
@@ -463,6 +475,86 @@ not listed either. Without indentation, as in some generated files, a function e
 - One mistake is known: a short function that is deleted beside another one with much the same lines can
   lead to that one. In the 6,144 steps of this repository's own history it happened once, with a test of 7
   lines of which 4 were a common start.
+
+## The history of the selected row
+
+- `H` opens the pages that a search leads to, and adds none. What it does follows from the page, the page below
+  it and the row, in one place (`src/history.rs`).
+- A change that is not committed here, a result of a search and a function in its list are known without git. A
+  file of a commit, of a branch or of another worktree can have another name in the last commit, and a line of a
+  diff can be in a function that is elsewhere by now. For those hiroen asks git.
+- The answer has the page and what it shows. With a question for the way and another one for the page, git would
+  read the refs and the tree twice, which takes about 14 ms, and an empty page would show in between.
+- Until the answer is there, the diff stays and takes keys. After 200 ms the footer says that hiroen is looking.
+  A page that loads is shown after 60 ms elsewhere. Here it would flash and go away again whenever `H` has
+  nowhere to lead.
+- The page opens only while the row is selected on which `H` was pressed. `↓` in the meantime takes the question
+  back, so nothing opens under the hands of a person who reads on, and `←` always leads back to that row.
+- The footer names `H` only on a diff. There the hints take 67 of the 70 columns that a terminal of 80 has beside
+  `100%`. On the first screen they would take 71, and on the other pages 78.
+
+### The file
+
+- If the last commit has a file of that name, it is that one. Otherwise hiroen asks for the last commit of HEAD that
+  took the name away. If it renamed the file, the search goes on with the new name. If it deleted it, the page
+  has the history up to there.
+- This takes 26 ms for each rename in a repository of 5,000 commits. A walk over all renames took 76. To compare
+  the two trees took 14, but it does not know a file again that was rewritten since.
+- A merge can look as if it deleted a file that the other branch renamed and then wrote anew. Then hiroen asks for
+  all commits that took the name away, and the rename counts.
+- The commit can be on a branch or worktree that HEAD does not have, and the file can have got its name there. So
+  if HEAD never had the name, hiroen tries the earlier ones. If HEAD had none of them, the footer says so.
+- If a file was renamed and a new one was written under its old name, `H` on an older commit opens the new one.
+  Its page lists that commit too. To tell them apart, each `H` on an older commit would have to walk the history
+  once more. From the page of a file hiroen knows which one is meant.
+
+### The line
+
+- An added or an unchanged line counts in the new version, a removed one in the old version, because only there it
+  is in a function. That function is then followed to the last commit by the rule for an open page.
+- In a diff that is not committed, the last commit has the unchanged and the removed lines at their old numbers, so
+  nothing has to be followed. An added line is only on disk.
+- Between the diff and the key a commit can arrive, or the file can change. A line is believed only if its whole
+  hunk stands at its numbers in the version that hiroen reads. The line alone is not enough, since many
+  functions end with the same `}`. If the hunk is not there, `H` opens the page of the file. This is also what
+  happens if a clean filter of git adds or removes lines.
+- A function that the last commit does not have leads to the page of its file, and the footer names the function.
+
+### What it costs to find a history
+
+Measured on the same day, in the same repositories and in the same way, with
+`cargo bench --bench latency -- <path> H <commit> <file>`, load average 5 to 8, median and max. In each run
+hiroen has not searched the file before:
+
+| From | | 2,400 files | 20,000 files |
+|---|---|---|---|
+| a change on disk, 1,000 lines | removed line | 194 and 209 ms | not measured |
+| | added line | 190 and 204 ms | not measured |
+| the newest commit, 1,000 lines | removed line | 188 and 200 ms | 204 and 446 ms |
+| | added line | 166 and 173 ms | 177 and 352 ms |
+| an older commit, 1,000 lines | removed line | 190 and 206 ms | not measured |
+| | added line | 181 and 195 ms | not measured |
+| the same, the file renamed since | removed line | 198 and 230 ms | 203 and 215 ms |
+| | added line | 194 and 260 ms | 199 and 344 ms |
+| the same, renamed twice since | removed line | 233 and 283 ms | 231 and 262 ms |
+| | added line | 233 and 241 ms | 233 and 448 ms |
+| a change on disk, 8,000 lines | removed line | 341 and 367 ms | not measured |
+| | added line | 454 and 473 ms | not measured |
+| the newest commit, 8,000 lines | removed line | 489 and 640 ms | 465 and 484 ms |
+| | added line | 343 and 515 ms | 336 and 346 ms |
+| the row of a file, same name | | 61 and 65 ms | 77 and 158 ms |
+| the row of a file, renamed twice since | | 113 and 119 ms | 134 and 159 ms |
+| the page of a function, to its file | | 57 and 61 ms | 73 and 151 ms |
+| `↓` right after `H` | | 0.8 and 2.1 ms | 0.8 and 1.1 ms |
+
+The goal is 200 ms. The page of a file is well within it. That of a function is at the edge of it with 1,000 lines,
+and misses it with 8,000 lines and behind two renames.
+
+The time of a line is that of the search and then that of `git log -L`, which needs the lines of the function and
+takes about 90 ms. Two versions are searched unless the line is in the last commit as it is. Each rename adds
+about 30 ms before the search of the last commit can start. To search the versions of a diff as soon as it opens
+would hide most of this. It was left out, because everybody who opens a diff would pay for it, and the next refresh
+would come later.
 
 ## Where hiroen differs from the HTML mock
 

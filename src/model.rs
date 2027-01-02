@@ -342,6 +342,54 @@ pub struct DiffTarget {
     pub range: DiffRange,
 }
 
+/// A file by its name now and by the one in the last commit. They differ while a rename is not
+/// committed.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FileName {
+    pub path: RepoPath,
+    pub committed_as: RepoPath,
+}
+
+/// What a person looks at when they ask for its history.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Origin {
+    /// The file, in the list or in the diff that shows it.
+    pub target: DiffTarget,
+    /// The selected line of the diff. None for the file as a whole.
+    pub line: Option<DiffLine>,
+    /// The file whose page the diff was opened from. The target can have an earlier name of it.
+    pub page: Option<FileName>,
+}
+
+/// A line of a diff with all of its hunk, which tells whether a version of the file still has it there.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DiffLine {
+    pub hunk: Hunk,
+    /// The place of the line in the hunk.
+    pub index: usize,
+}
+
+/// The page that has the history of an [`Origin`], with what it shows. So a person waits once, and
+/// not for the way and then for the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Function {
+        file: FileName,
+        seen: SeenFunction,
+        detail: FunctionDetail,
+    },
+    File {
+        file: FileName,
+        commits: Vec<FileCommit>,
+        /// The function of the line, if the last commit does not have it.
+        without: Option<String>,
+    },
+    /// The page of the file that the diff was opened from.
+    Here { without: Option<String> },
+    /// HEAD never had the file.
+    Nowhere,
+}
+
 /// Everything a page can ask about the repository.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Query {
@@ -377,6 +425,8 @@ pub enum Query {
     /// A worktree, by its path in the overview.
     Worktree(PathBuf),
     Diff(DiffTarget),
+    /// Which page has the history of this, and what it shows.
+    HistoryOf(Box<Origin>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -393,6 +443,7 @@ pub enum Answer {
     Branch(BranchDetail),
     Worktree(WorktreeDetail),
     Diff(Patch),
+    HistoryOf(Destination),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -404,7 +455,7 @@ pub struct Patch {
     pub truncated: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Hunk {
     pub new_start: u32,
     /// What follows the second `@@`, usually the enclosing function.
@@ -419,7 +470,7 @@ pub enum LineKind {
     Removed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PatchLine {
     pub kind: LineKind,
     /// The line number on the old side. For an added line, the next old line.

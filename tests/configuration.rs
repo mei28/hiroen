@@ -133,7 +133,9 @@ back = ["ctrl+b"]
     terminal.wait_for("  Ctrl-P Ctrl-N select   → open   / search   ? keys   y copy   Esc close");
     wait_for_selected(&mut terminal, "a.txt");
     terminal.press(key::RIGHT);
-    terminal.wait_for("  Ctrl-P Ctrl-N select   → open   Ctrl-B back   ? keys   y copy   q close");
+    terminal.wait_for(
+        "  Ctrl-P Ctrl-N select   → open   Ctrl-B back   H history   ? keys   y copy   q close",
+    );
 }
 
 /// What `y` copies tells which row is selected once all keys before it are done.
@@ -258,6 +260,46 @@ fn without_a_key_the_search_does_not_open() {
         terminal.press(key);
         terminal.wait_for(then);
     }
+}
+
+/// Copying tells that `H`, pressed before it, has opened nothing. In a search the second key is a letter.
+#[test]
+fn the_history_opens_with_its_own_key_and_with_no_other() {
+    let settings = Settings::new("[keys]\nhistory = ['ctrl+f', 'f']\n");
+    let repository = repository();
+    let mut terminal = settings.open(&repository.root());
+    wait_for_selected(&mut terminal, "a.txt");
+    terminal.press("H");
+    terminal.press("y");
+    terminal.wait_for("Copied a.txt");
+    terminal.press("f");
+    terminal.wait_for("This file has no commit yet");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("← back   Ctrl-F history   ? keys");
+    terminal.press(key::LEFT);
+    terminal.press(key::LEFT);
+
+    terminal.press("/f");
+    terminal.wait_for("  /f▏");
+    terminal.press("\x7fb.t");
+    wait_for_selected(&mut terminal, "b.txt");
+    terminal.press(CONTROL_F);
+    terminal.wait_for("This file has no commit yet");
+    terminal.press(key::LEFT);
+    terminal.wait_for("  /b.t▏");
+}
+
+#[test]
+fn without_a_key_the_history_does_not_open() {
+    let settings = Settings::new("[keys]\nhistory = []\n");
+    let repository = repository();
+    let mut terminal = settings.open(&repository.root());
+    wait_for_selected(&mut terminal, "a.txt");
+    terminal.press("H");
+    terminal.press("y");
+    terminal.wait_for("Copied a.txt");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("→ open   ← back   ? keys   y copy   q close");
 }
 
 /// `l` opens a row elsewhere. `Esc` has no action in this file and clears the search all the same.
@@ -499,7 +541,7 @@ const MISTAKES: &[(&[u8], usize, &str)] = &[
         b"[keys]\ndown = []\nopne = [\"o\"]\n",
         3,
         "hiroen has no action \"opne\", only up, down, page_up, page_down, first, last, next_section, \
-         previous_section, open, back, back_or_close, close, copy, refresh, search, help",
+         previous_section, open, history, back, back_or_close, close, copy, refresh, search, help",
     ),
     (
         b"keys = [\"j\"]\n",
@@ -818,7 +860,7 @@ fn ends_with_only(settings: &Settings, message: &str) {
     terminal.wait_for_exit();
 }
 
-const ACTIONS: [&str; 16] = [
+const ACTIONS: [&str; 17] = [
     "up",
     "down",
     "page_up",
@@ -828,6 +870,7 @@ const ACTIONS: [&str; 16] = [
     "next_section",
     "previous_section",
     "open",
+    "history",
     "back",
     "back_or_close",
     "close",

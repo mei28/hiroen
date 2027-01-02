@@ -36,6 +36,7 @@ These are the standard keys. The [configuration](#configuration) can change them
 |---|---|
 | `↑` `↓`, `k` `j` | Move the selection. The view scrolls at its edge |
 | `→`, `l`, `Enter` | Open |
+| `H` | Open the history of the selected file, or of the function on the selected line of a diff |
 | `←`, `h` | Back, to the row you came from |
 | `Tab`, `Shift-Tab` | Next, previous heading or hunk |
 | `PageUp`, `PageDown`, `Space` | One screen up or down |
@@ -84,6 +85,16 @@ the search and stays on the selected row if the page has it.
 `→` on a commit shows what it changed in that file. `→` on a function lists the commits that changed the function,
 and there a commit shows what it did to that function alone. If the first change is below the screen, the diff
 opens with that line selected and three lines above it, and `g` leads to the start of the function.
+
+`H` opens the same pages from a change you are looking at:
+
+- On a file in any list, the page of that file.
+- In a diff, the page of the function that the selected line is in. If it is in none, the page of the file.
+- On the page of a function, the page of its file. So two presses lead from a line to the history of the whole file.
+
+`←` leads back to the row where you pressed it. A commit, a branch or another worktree can show the file under an
+earlier name, and `H` finds the name that it has in the last commit. If `H` opens no page, or the last commit does not
+have the function, the bottom of the screen says so.
 
 The functions can come a moment after the commits. hiroen finds them with the definitions that color a diff and by
 indentation, not with a parser for each language. It knows those of Rust, Python, Lua, TypeScript, JavaScript, Go,
@@ -252,6 +263,7 @@ last = ["G"]
 next_section = ["tab"]              # the next heading or hunk
 previous_section = ["shift+tab"]
 open = ["right", "l", "enter"]
+history = ["H"]                     # of the selected file or function
 back = ["left", "h"]
 back_or_close = ["esc"]             # closes hiroen on the first screen
 close = ["q"]
@@ -407,6 +419,10 @@ The film at the top was recorded in a theme with few colors. This is the first s
   with the same words, its history goes on with that of the other one.
 - git can lose the first or the last lines of a function in a commit that rewrote them. Older diffs then show only
   a part of the function.
+- If a file was renamed and a new one was written under its old name, `H` on an older commit opens the history of the
+  new one. That history has the commit too.
+- If a file has several functions of one name, such as methods of two classes, and the one on the line was rewritten
+  since, `H` can open another of them or say that the last commit does not have it.
 - A merge that changed only a neighbor of a function can be in its history. Its diff then says `No differences`. The
   commit that added the function can show removed lines of what stood in its place, such as another function.
 - A repository that is only found through `GIT_DIR` does not open. hiroen drops the inherited `GIT_`

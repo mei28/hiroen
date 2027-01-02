@@ -6,7 +6,10 @@ use std::{
     ffi::OsString,
     fs,
     ops::RangeInclusive,
-    os::unix::{ffi::OsStringExt, fs::symlink},
+    os::unix::{
+        ffi::OsStringExt,
+        fs::{PermissionsExt, symlink},
+    },
     path::{Path, PathBuf},
 };
 
@@ -14,9 +17,10 @@ use hiroen::{
     git::{GitError, Repository},
     model::{
         Answer, Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail,
-        Contents, DiffRange, DiffTarget, Divergence, FileCommit, Function, FunctionCommit,
-        FunctionDetail, Head, LineKind, Lineage, Overview, Patch, Query, RECENT_COMMITS, RefLabel,
-        RepoPath, SeenFunction, Sha, SinceBase, Standing, Worktree, WorktreeDetail, WorktreeState,
+        Contents, Destination, DiffLine, DiffRange, DiffTarget, Divergence, FileCommit, FileName,
+        Function, FunctionCommit, FunctionDetail, Head, LineKind, Lineage, Origin, Overview, Patch,
+        PatchLine, Query, RECENT_COMMITS, RefLabel, RepoPath, SeenFunction, Sha, SinceBase,
+        Standing, Worktree, WorktreeDetail, WorktreeState,
     },
 };
 use support::{
@@ -99,15 +103,17 @@ fn written(patch: &Patch) -> Vec<String> {
         .hunks
         .iter()
         .flat_map(|hunk| &hunk.lines)
-        .map(|line| {
-            let marker = match line.kind {
-                LineKind::Context => ' ',
-                LineKind::Added => '+',
-                LineKind::Removed => '-',
-            };
-            format!("{marker}{}", line.text)
-        })
+        .map(written_line)
         .collect()
+}
+
+fn written_line(line: &PatchLine) -> String {
+    let marker = match line.kind {
+        LineKind::Context => ' ',
+        LineKind::Added => '+',
+        LineKind::Removed => '-',
+    };
+    format!("{marker}{}", line.text)
 }
 
 fn subjects(commits: &[Commit]) -> Vec<&str> {
@@ -2498,6 +2504,1077 @@ fn a_function_whose_first_line_was_merged_keeps_the_history_of_both_branches() {
     assert_eq!(order, ["merge", "main", "side", "始まり"]);
 }
 
+/// The page with the history of what a person looks at.
+fn history_of(repository: &Repository, origin: Origin) -> Destination {
+    let query = Query::HistoryOf(origin.into());
+    match repository.answer(&query).unwrap() {
+        Answer::HistoryOf(destination) => destination,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A row with a file, which a commit or two can have renamed.
+fn file_row(path: &str, old_path: Option<&str>, range: DiffRange) -> Origin {
+    Origin {
+        target: DiffTarget {
+            path: RepoPath::new(path),
+            old_path: old_path.map(RepoPath::new),
+            range,
+        },
+        line: None,
+        page: None,
+    }
+}
+
+/// The page of a file as it opens from elsewhere.
+fn page_of_file(repository: &Repository, path: &str, committed_as: &str) -> Destination {
+    let file = FileName {
+        path: RepoPath::new(path),
+        committed_as: RepoPath::new(committed_as),
+    };
+    let FileName { path, committed_as } = file.clone();
+    match repository.answer(&Query::File { path, committed_as }) {
+        Ok(Answer::File(commits)) => Destination::File {
+            file,
+            commits,
+            without: None,
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_file_of_an_older_commit_has_its_history_under_the_same_name() {
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", "1\n");
+    let first = fixture.commit("始まり");
+    fixture.write("garden.rs", "2\n");
+    fixture.commit("change");
+    let repository = fixture.open();
+
+    let row = file_row("garden.rs", None, DiffRange::Commit(first));
+    let page = history_of(&repository, row);
+
+    assert_eq!(page, page_of_file(&repository, "garden.rs", "garden.rs"));
+    assert_eq!(
+        file_subjects(&repository, "garden.rs"),
+        ["change", "始まり"]
+    );
+}
+
+/// The first and the last content have no line in common, so only the commits in between can tell.
+#[test]
+fn a_file_of_an_older_commit_is_found_under_the_name_it_has_now() {
+    let fixture = Fixture::new();
+    let change = |path: &str, content: &str, message: &str| {
+        fixture.write(path, content);
+        fixture.commit(message)
+    };
+    let rename = |old: &str, new: &str| {
+        fixture.git(&["mv", old, new]);
+        fixture.commit(&format!("rename to {new}"))
+    };
+    fs::create_dir(fixture.root().join("部屋")).unwrap();
+    let first = change("初め.txt", "1\n2\n3\n4\n", "始まり");
+    change("初め.txt", "1\n2\nthree\nfour\n", "the second half");
+    rename("初め.txt", "部屋/二.txt");
+    let second = change("部屋/二.txt", "one\ntwo\nthree\nfour\n", "the first half");
+    change("other", "1\n", "elsewhere");
+    let repository = fixture.open();
+    let open = |path: &str, commit: &Sha| {
+        history_of(
+            &repository,
+            file_row(path, None, DiffRange::Commit(commit.clone())),
+        )
+    };
+    let once = page_of_file(&repository, "部屋/二.txt", "部屋/二.txt");
+    assert_eq!(open("初め.txt", &first), once);
+
+    rename("部屋/二.txt", "三.txt");
+    change("三.txt", "one\ntwo\ndrei\nvier\n", "the second half again");
+
+    let twice = page_of_file(&repository, "三.txt", "三.txt");
+    assert_eq!(open("初め.txt", &first), twice);
+    assert_eq!(open("部屋/二.txt", &second), twice);
+    assert_eq!(file_subjects(&repository, "三.txt").len(), 6);
+}
+
+/// Each commit deletes another file too.
+#[test]
+fn a_file_that_is_gone_has_the_history_of_its_last_name() {
+    let fixture = Fixture::new();
+    fixture.write("old.rs", "1\n2\n3\n");
+    fixture.write("another.rs", "another\n");
+    fixture.write("other.rs", "other\n");
+    let first = fixture.commit("始まり");
+    fixture.git(&["mv", "old.rs", "new.rs"]);
+    fixture.git(&["rm", "--quiet", "another.rs"]);
+    fixture.commit("rename");
+    fixture.git(&["rm", "--quiet", "new.rs", "other.rs"]);
+    fixture.commit("delete");
+    let repository = fixture.open();
+    let open = |path: &str| {
+        let range = DiffRange::Commit(first.clone());
+        history_of(&repository, file_row(path, None, range))
+    };
+
+    assert_eq!(
+        open("other.rs"),
+        page_of_file(&repository, "other.rs", "other.rs")
+    );
+    assert_eq!(
+        open("old.rs"),
+        page_of_file(&repository, "new.rs", "new.rs")
+    );
+    assert_eq!(
+        file_subjects(&repository, "new.rs"),
+        ["delete", "rename", "始まり"]
+    );
+
+    fixture.write("old.rs", "again\n");
+    fixture.commit("again");
+    assert_eq!(
+        open("old.rs"),
+        page_of_file(&repository, "old.rs", "old.rs")
+    );
+}
+
+/// The one merge brings a rename from its second parent. The other one is the only commit that renames,
+/// so both of its parents have the old name.
+#[test]
+fn a_file_is_found_under_the_name_that_a_merge_gave_it() {
+    for is_the_merge_itself in [false, true] {
+        let fixture = Fixture::new();
+        fixture.write("old.rs", "1\n2\n3\n4\n5\n6\n");
+        let first = fixture.commit("始まり");
+        fixture.git(&["switch", "--quiet", "--create", "side"]);
+        if is_the_merge_itself {
+            fixture.write("side", "side\n");
+        } else {
+            fixture.git(&["mv", "old.rs", "new.rs"]);
+        }
+        fixture.commit("side");
+        fixture.git(&["switch", "--quiet", "main"]);
+        fixture.write("old.rs", "one\n2\n3\n4\n5\n6\n");
+        fixture.commit("main");
+        fixture.git(&["merge", "--quiet", "--no-commit", "side"]);
+        if is_the_merge_itself {
+            fixture.git(&["mv", "old.rs", "new.rs"]);
+        }
+        fixture.commit("merge");
+        let repository = fixture.open();
+
+        let row = file_row("old.rs", None, DiffRange::Commit(first));
+        let page = history_of(&repository, row);
+
+        assert_eq!(page, page_of_file(&repository, "new.rs", "new.rs"));
+    }
+}
+
+/// Seen from its first parent, such a merge only edits the file, adds it, or deletes it beside a new one.
+#[test]
+fn a_file_is_found_past_a_merge_that_does_not_say_where_it_went() {
+    let start = || {
+        let fixture = Fixture::new();
+        fixture.write("old.rs", "1\n2\n3\n4\n5\n6\n");
+        let first = fixture.commit("始まり");
+        fixture.git(&["switch", "--quiet", "--create", "side"]);
+        (fixture, first)
+    };
+    let merge = |fixture: &Fixture| {
+        fixture.git(&["merge", "--quiet", "--no-ff", "side", "--message", "merge"]);
+    };
+    let assert_found = |fixture: &Fixture, name: &str, commit: Sha, now: &str| {
+        let repository = fixture.open();
+        let row = file_row(name, None, DiffRange::Commit(commit));
+        let page = page_of_file(&repository, now, now);
+        assert_eq!(history_of(&repository, row), page);
+    };
+
+    let (fixture, first) = start();
+    fixture.git(&["switch", "--quiet", "main"]);
+    fixture.git(&["mv", "old.rs", "new.rs"]);
+    fixture.commit("rename");
+    fixture.git(&["switch", "--quiet", "side"]);
+    fixture.write("old.rs", "1\n2\n3\n4\n5\nsix\n");
+    fixture.commit("edit under the old name");
+    fixture.git(&["switch", "--quiet", "main"]);
+    merge(&fixture);
+    assert_found(&fixture, "old.rs", first, "new.rs");
+
+    let (fixture, _) = start();
+    fixture.write("seed.rs", "a\nb\nc\n");
+    let seed = fixture.commit("only on this branch");
+    fixture.git(&["mv", "seed.rs", "flower.rs"]);
+    fixture.commit("rename");
+    fixture.git(&["switch", "--quiet", "main"]);
+    merge(&fixture);
+    assert_found(&fixture, "seed.rs", seed, "flower.rs");
+
+    let (fixture, first) = start();
+    fixture.git(&["mv", "old.rs", "new.rs"]);
+    fixture.commit("rename");
+    fixture.write("new.rs", "written\nanew\n");
+    fixture.commit("rewrite");
+    fixture.git(&["switch", "--quiet", "main"]);
+    merge(&fixture);
+    assert_found(&fixture, "old.rs", first, "new.rs");
+}
+
+/// git then takes the name for the folder, and the last commit for it is about another file in there.
+#[test]
+fn a_file_is_found_in_the_folder_that_has_its_name_now() {
+    let fixture = Fixture::new();
+    fixture.write("bin", "1\n2\n3\n");
+    let first = fixture.commit("始まり");
+    fixture.git(&["mv", "bin", "tool"]);
+    fs::create_dir(fixture.root().join("bin")).unwrap();
+    fixture.git(&["mv", "tool", "bin/tool"]);
+    fixture.commit("into a folder");
+    fixture.write("bin/other", "other\n");
+    fixture.commit("another file");
+    fixture.git(&["rm", "--quiet", "bin/other"]);
+    fixture.commit("it goes");
+    let repository = fixture.open();
+
+    let row = file_row("bin", None, DiffRange::Commit(first));
+    let page = history_of(&repository, row);
+
+    assert_eq!(page, page_of_file(&repository, "bin/tool", "bin/tool"));
+}
+
+/// One parent of the last commit renamed the file, the other one renamed it back, and the merge has it
+/// under neither name. So the end of each name is the start of the other one.
+#[test]
+fn a_file_that_was_renamed_in_a_circle_has_one_of_its_names() {
+    let fixture = Fixture::new();
+    fixture.write("one.rs", "1\n2\n3\n");
+    fixture.write("other.rs", "other\n");
+    let first = fixture.commit("始まり");
+    fixture.git(&["mv", "one.rs", "two.rs"]);
+    let there = fixture.commit("there");
+    fixture.git(&["mv", "two.rs", "one.rs"]);
+    let back = fixture.commit("and back");
+    fixture.git(&["rm", "--quiet", "one.rs"]);
+    let tree = fixture.git(&["write-tree"]);
+    let parents = ["-p", there.as_str(), "-p", back.as_str()];
+    let merge = [
+        &["commit-tree", "-m", "merge"],
+        &parents[..],
+        &[tree.trim()],
+    ]
+    .concat();
+    let merge = fixture.git(&merge);
+    fixture.git(&["reset", "--quiet", "--hard", merge.trim()]);
+    let repository = fixture.open();
+
+    let row = file_row("one.rs", None, DiffRange::Commit(first));
+    let page = history_of(&repository, row);
+
+    assert_eq!(page, page_of_file(&repository, "two.rs", "two.rs"));
+}
+
+/// The main branch has a folder where the other one has a file.
+#[test]
+fn a_file_of_another_branch_is_found_only_if_this_one_ever_had_it() {
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", "1\n2\n3\n4\n5\n6\n");
+    fixture.write("pond.rs", "pond\n");
+    fixture.write("folder/inside", "inside\n");
+    let base = fixture.commit("始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    fixture.git(&["rm", "--quiet", "-r", "folder"]);
+    fixture.write("folder", "a file\n");
+    fixture.write("new.rs", "new\n");
+    fixture.write("pond.rs", "side\n");
+    fixture.commit("new files");
+    fixture.git(&["mv", "garden.rs", "庭.rs"]);
+    fixture.commit("rename");
+    fixture.write("庭.rs", "one\n2\n3\n4\n5\n6\n");
+    let side = fixture.commit("change");
+    fixture.git(&["switch", "--quiet", "main"]);
+    let repository = fixture.open();
+    let since_base = DiffRange::Between {
+        old: base,
+        new: side.clone(),
+    };
+    let open = |path: &str, old_path: Option<&str>, range: &DiffRange| {
+        history_of(&repository, file_row(path, old_path, range.clone()))
+    };
+    let page = |path: &str| page_of_file(&repository, path, path);
+
+    assert_eq!(open("pond.rs", None, &since_base), page("pond.rs"));
+    for name in ["new.rs", "folder"] {
+        assert_eq!(open(name, None, &since_base), Destination::Nowhere);
+    }
+    let garden = Some("garden.rs");
+    assert_eq!(open("庭.rs", garden, &since_base), page("garden.rs"));
+    let last = DiffRange::Commit(side);
+    assert_eq!(open("庭.rs", None, &last), page("garden.rs"));
+
+    fixture.git(&["mv", "garden.rs", "park.rs"]);
+    fixture.commit("another name here");
+    assert_eq!(open("庭.rs", garden, &since_base), page("park.rs"));
+}
+
+/// The rows of a list of changes, by name.
+fn changed_rows(changes: &[ChangedFile], work_tree: &Path) -> Vec<(String, Origin)> {
+    let row = |file: &ChangedFile| {
+        let work_tree = work_tree.to_owned();
+        let range = match file.kind {
+            ChangeKind::Untracked => DiffRange::Untracked { work_tree },
+            _ => DiffRange::Uncommitted { work_tree },
+        };
+        let old_path = file.old_path.as_ref().map(RepoPath::display);
+        let path = file.path.display();
+        (path.clone(), file_row(&path, old_path.as_deref(), range))
+    };
+    let mut rows: Vec<_> = changes.iter().map(row).collect();
+    rows.sort_by(|(one, _), (other, _)| one.cmp(other));
+    rows
+}
+
+/// The other work tree has one rename that is committed and one that is not.
+#[test]
+fn a_file_of_another_work_tree_has_the_history_it_has_here() {
+    let fixture = Fixture::new();
+    for name in ["a.rs", "b.rs", "c.rs"] {
+        fixture.write(name, format!("{name}\n2\n3\n4\n5\n"));
+    }
+    fixture.commit("始まり");
+    let tree = add_worktree(&fixture, "tree", &["-b", "作業"]);
+    assert!(
+        fixture
+            .git_in(&tree, &["mv", "b.rs", "committed.rs"])
+            .status
+            .success()
+    );
+    commit_in(&fixture, &tree, "rename");
+    let staged = fixture.git_in(&tree, &["mv", "c.rs", "staged.rs"]);
+    assert!(staged.status.success());
+    fs::write(tree.join("a.rs"), "a.rs\n2\n3\n4\nfive\n").unwrap();
+    fs::write(tree.join("committed.rs"), "b.rs\n2\n3\n4\nfive\n").unwrap();
+    fs::write(tree.join("only there.rs"), "new\n").unwrap();
+    fs::write(tree.join("same name.rs"), "new\n").unwrap();
+    let nested = fixture.git_in(&tree, &["init", "--quiet", "nested"]);
+    assert!(nested.status.success());
+    fixture.write("nested/a folder here", "");
+    fixture.write("same name.rs", "here\n");
+    fixture.commit("a file of the same name");
+    let repository = fixture.open();
+    let changes = worktree_detail(&repository, &tree).changes;
+
+    let pages = changed_rows(&changes, &tree)
+        .into_iter()
+        .map(|(name, row)| (name, history_of(&repository, row)));
+
+    let page = |path: &str| page_of_file(&repository, path, path);
+    let expected = [
+        ("a.rs", page("a.rs")),
+        ("committed.rs", page("b.rs")),
+        ("nested/", Destination::Nowhere),
+        ("only there.rs", Destination::Nowhere),
+        ("same name.rs", page("same name.rs")),
+        ("staged.rs", page("c.rs")),
+    ];
+    let expected = expected.map(|(name, page)| (name.to_owned(), page));
+    assert_eq!(pages.collect::<Vec<_>>(), expected);
+}
+
+/// The list knows the name that a file has in the last commit, so nothing is searched. Each name here
+/// would lead to another file.
+#[test]
+fn a_changed_file_has_both_of_its_names() {
+    let fixture = Fixture::new();
+    fixture.write("new.rs", "another file\n");
+    fixture.commit("始まり");
+    fixture.git(&["mv", "new.rs", "moved.rs"]);
+    fixture.commit("the name is free");
+    fixture.write("old.rs", "1\n2\n3\n4\n5\n");
+    fixture.write("same.rs", "1\n");
+    fixture.commit("two files");
+    fixture.git(&["mv", "old.rs", "new.rs"]);
+    fixture.write("same.rs", "2\n");
+    fixture.write("untracked.rs", "1\n");
+    let repository = fixture.open();
+    let rows = changed_rows(&overview(&repository).changes, repository.top_level());
+    let pages = |repository: &Repository| -> Vec<_> {
+        let pages = rows.iter().map(|(_, row)| row.clone());
+        pages.map(|row| history_of(repository, row)).collect()
+    };
+    let names = [
+        ("new.rs", "old.rs"),
+        ("same.rs", "same.rs"),
+        ("untracked.rs", "untracked.rs"),
+    ];
+    let expected = |repository: &Repository| {
+        names.map(|(path, committed_as)| page_of_file(repository, path, committed_as))
+    };
+
+    assert_eq!(pages(&repository), expected(&repository));
+    let untracked = pages(&repository).pop();
+    let Some(Destination::File { commits, .. }) = untracked else {
+        panic!("{untracked:?}");
+    };
+    assert_eq!(commits, []);
+
+    fixture.commit("the list is older than this");
+    assert_eq!(pages(&repository), expected(&repository));
+}
+
+#[test]
+fn a_link_and_a_submodule_have_a_history_too() {
+    let fixture = Fixture::new();
+    symlink("nowhere", fixture.root().join("link")).unwrap();
+    fixture.git(&["add", "link"]);
+    let module = |digit: &str| format!("160000,{},module", digit.repeat(40));
+    fixture.git(&["update-index", "--add", "--cacheinfo", &module("1")]);
+    fixture.git(&["commit", "--quiet", "--message", "始まり"]);
+    let first = fixture.sha("HEAD");
+    fixture.git(&["update-index", "--cacheinfo", &module("2")]);
+    fixture.git(&["commit", "--quiet", "--message", "the submodule"]);
+    fixture.git(&["mv", "link", "moved"]);
+    fixture.git(&["commit", "--quiet", "--message", "the link"]);
+    let repository = fixture.open();
+    let open = |path: &str| {
+        let range = DiffRange::Commit(first.clone());
+        history_of(&repository, file_row(path, None, range))
+    };
+
+    assert_eq!(
+        open("module"),
+        page_of_file(&repository, "module", "module")
+    );
+    assert_eq!(file_subjects(&repository, "module").len(), 2);
+    assert_eq!(open("link"), page_of_file(&repository, "moved", "moved"));
+}
+
+/// The other branch has commits although this one has none.
+#[test]
+fn before_the_first_commit_only_a_file_on_disk_has_a_page() {
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", "1\n");
+    let elsewhere = fixture.commit("elsewhere");
+    fixture.git(&["switch", "--quiet", "--orphan", "empty"]);
+    fixture.write("garden.rs", "1\n");
+    fixture.write("added.rs", "1\n");
+    fixture.git(&["add", "added.rs"]);
+    let repository = fixture.open();
+    let rows = changed_rows(&overview(&repository).changes, repository.top_level());
+
+    for (name, row) in &rows {
+        let without_commits = Destination::File {
+            file: FileName {
+                path: RepoPath::new(name),
+                committed_as: RepoPath::new(name),
+            },
+            commits: vec![],
+            without: None,
+        };
+        assert_eq!(history_of(&repository, row.clone()), without_commits);
+    }
+    assert_eq!(rows.len(), 2);
+    let row = file_row("garden.rs", None, DiffRange::Commit(elsewhere));
+    assert_eq!(history_of(&repository, row), Destination::Nowhere);
+}
+
+/// Without the page, the name would lead to the file that has it now.
+#[test]
+fn a_file_whose_page_is_open_stays_there() {
+    let fixture = Fixture::new();
+    fixture.write("a.rs", "1\n2\n3\n");
+    let first = fixture.commit("始まり");
+    fixture.git(&["mv", "a.rs", "b.rs"]);
+    fixture.commit("rename");
+    fixture.write("a.rs", "another file\n");
+    fixture.commit("the old name again");
+    let page = Some(FileName {
+        path: RepoPath::new("b.rs"),
+        committed_as: RepoPath::new("b.rs"),
+    });
+    let row = file_row("a.rs", None, DiffRange::Commit(first));
+
+    let destination = history_of(&fixture.open(), Origin { page, ..row });
+
+    assert_eq!(destination, Destination::Here { without: None });
+}
+
+/// The lines of the diff that a row with a file opens which are written like this, such as `+    1;`.
+fn line_rows(repository: &Repository, row: &Origin, written: &str) -> Vec<Origin> {
+    let Ok(Answer::Diff(patch)) = repository.answer(&Query::Diff(row.target.clone())) else {
+        panic!("{row:?} has no diff");
+    };
+    let lines = patch.hunks.iter().flat_map(|hunk| {
+        let line = |index| DiffLine {
+            hunk: hunk.clone(),
+            index,
+        };
+        (0..hunk.lines.len()).map(line)
+    });
+    let named = lines.filter(|line| written_line(&line.hunk.lines[line.index]) == written);
+    let row = |line| Origin {
+        line: Some(line),
+        ..row.clone()
+    };
+    named.map(row).collect()
+}
+
+/// As [`line_rows`], where only one line is written like this.
+fn line_row(repository: &Repository, row: &Origin, written: &str) -> Origin {
+    let rows = line_rows(repository, row, written);
+    let [line] = <[_; 1]>::try_from(rows).unwrap_or_else(|rows| {
+        panic!("{} lines are written {written:?}", rows.len());
+    });
+    line
+}
+
+/// The page that a line of the diff of a file leads to.
+fn open_line(repository: &Repository, row: &Origin, written: &str) -> Destination {
+    history_of(repository, line_row(repository, row, written))
+}
+
+/// The page of a function as it opens from the list of its file, which has one with this name.
+fn page_of_function(repository: &Repository, path: &str, name: &str) -> Destination {
+    page_of_seen(repository, path, &seen(repository, path, name))
+}
+
+fn page_of_seen(repository: &Repository, path: &str, seen: &SeenFunction) -> Destination {
+    Destination::Function {
+        file: FileName {
+            path: RepoPath::new(path),
+            committed_as: RepoPath::new(path),
+        },
+        seen: seen.clone(),
+        detail: function_again(repository, path, seen).unwrap(),
+    }
+}
+
+/// The same page, with the name of a function that the last commit does not have.
+fn without(page: Destination, name: &str) -> Destination {
+    let without = Some(name.to_owned());
+    match page {
+        Destination::File { file, commits, .. } => Destination::File {
+            file,
+            commits,
+            without,
+        },
+        Destination::Here { .. } => Destination::Here { without },
+        other => panic!("{other:?} is no page of a file"),
+    }
+}
+
+/// What a function stands beside is no function here, and a function in another one counts as that.
+#[test]
+fn a_line_of_a_commit_leads_to_the_function_it_is_in() {
+    let fixture = Fixture::new();
+    let content = |comment: &str, inner: &str, last: &str| {
+        format!(
+            "// {comment}\nfn rake() {{\n    7;\n}}\n\nfn sweep() {{\n    fn inner() {{\n        \
+             {inner};\n    }}\n    {last};\n}}\n"
+        )
+    };
+    fixture.write("garden.rs", content("庭", "1", "2"));
+    fixture.commit("始まり");
+    fixture.write("garden.rs", content("garden", "one", "two"));
+    let commit = fixture.commit("change");
+    let repository = fixture.open();
+    let row = file_row("garden.rs", None, DiffRange::Commit(commit));
+    let open = |line: &str| open_line(&repository, &row, line);
+    let page = |name: &str| page_of_function(&repository, "garden.rs", name);
+
+    for line in [
+        "+        one;",
+        "-        1;",
+        "+    two;",
+        " fn sweep() {",
+        "     fn inner() {",
+    ] {
+        assert_eq!(open(line), page("sweep"), "{line}");
+    }
+    assert_eq!(open("     7;"), page("rake"));
+    let file = page_of_file(&repository, "garden.rs", "garden.rs");
+    for line in ["+// garden", "-// 庭", " "] {
+        assert_eq!(open(line), file, "{line}");
+    }
+}
+
+#[test]
+fn a_line_of_a_function_that_is_gone_leads_to_the_file_and_names_the_function() {
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", source(&[RAKE, ("sweep", &["1"]), WATER]));
+    let first = fixture.commit("始まり");
+    fixture.write("garden.rs", source(&[RAKE, WATER]));
+    let commit = fixture.commit("delete");
+    let repository = fixture.open();
+    let file = || page_of_file(&repository, "garden.rs", "garden.rs");
+
+    let row = file_row("garden.rs", None, DiffRange::Commit(commit));
+    let gone = open_line(&repository, &row, "-    1;");
+    assert_eq!(gone, without(file(), "sweep"));
+    let row = file_row("garden.rs", None, DiffRange::Commit(first));
+    let gone = open_line(&repository, &row, "+    1;");
+    assert_eq!(gone, without(file(), "sweep"));
+
+    fixture.git(&["rm", "--quiet", "garden.rs"]);
+    fixture.commit("delete the file");
+    let gone = open_line(&repository, &row, "+    1;");
+    assert_eq!(gone, without(file(), "sweep"));
+}
+
+/// The number of the line in the commit is that of another function by now.
+#[test]
+fn a_line_of_an_older_commit_leads_to_what_its_function_is_now() {
+    let sweep: (&str, &[&str]) = ("sweep", &["1", "2", "3", "4"]);
+    let changed: (&str, &[&str]) = ("sweep", &["1", "2", "3", "four"]);
+    let renamed: (&str, &[&str]) = ("brush", &["1", "2", "3", "4"]);
+    let another = "impl Broom {\n    fn sweep() {\n        6;\n    }\n}\n\n".to_owned();
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", source(&[sweep]));
+    let first = fixture.commit("始まり");
+    let repository = fixture.open();
+    let row = file_row("garden.rs", None, DiffRange::Commit(first));
+
+    for (path, content, index) in [
+        ("garden.rs", source(&[RAKE, WATER, changed]), 2),
+        ("garden.rs", another.clone() + &source(&[sweep]), 1),
+        ("garden.rs", source(&[RAKE, renamed]), 1),
+        ("庭.rs", another + &source(&[RAKE, changed]), 2),
+    ] {
+        if !fixture.root().join(path).exists() {
+            fixture.git(&["mv", "garden.rs", path]);
+            fixture.commit("rename");
+        }
+        fixture.write(path, &content);
+        fixture.commit("change");
+
+        let page = open_line(&repository, &row, "+    2;");
+
+        let function = &functions(&repository, path)[index];
+        let expected = page_of_seen(&repository, path, function);
+        assert_eq!(page, expected, "{content}");
+    }
+}
+
+/// In the second parent of the merge, and in the file with the new name, another function has the number
+/// of the line.
+#[test]
+fn a_removed_line_is_looked_up_in_what_the_diff_compares_with() {
+    let fixture = Fixture::new();
+    let sweep = |line| ("sweep", [line, "2", "3", "4"]);
+    let commit = |functions: &[(&str, &[&str])], message: &str| {
+        fixture.write("garden.rs", source(functions));
+        fixture.commit(message)
+    };
+    commit(&[RAKE, ("sweep", &sweep("1").1)], "始まり");
+    fixture.git(&["switch", "--quiet", "--create", "side"]);
+    commit(&[("sweep", &sweep("side").1)], "side");
+    fixture.git(&["switch", "--quiet", "main"]);
+    commit(&[WATER, RAKE, ("sweep", &sweep("main").1)], "main");
+    let merge = fixture.git_in(&fixture.root(), &["merge", "side"]);
+    assert!(!merge.status.success());
+    let merge = commit(&[WATER, RAKE, ("sweep", &sweep("both").1)], "merge");
+    let repository = fixture.open();
+    let row = file_row("garden.rs", None, DiffRange::Commit(merge.clone()));
+    let page = open_line(&repository, &row, "-    main;");
+    assert_eq!(page, page_of_function(&repository, "garden.rs", "sweep"));
+
+    fixture.git(&["mv", "garden.rs", "庭.rs"]);
+    fixture.write("庭.rs", source(&[("sweep", &sweep("new").1), WATER, RAKE]));
+    let rename = fixture.commit("rename");
+    let page = page_of_function(&repository, "庭.rs", "sweep");
+    for range in [
+        DiffRange::Commit(rename.clone()),
+        DiffRange::Between {
+            old: merge,
+            new: rename,
+        },
+    ] {
+        let row = file_row("庭.rs", Some("garden.rs"), range);
+        for line in ["-    both;", "+    new;"] {
+            assert_eq!(open_line(&repository, &row, line), page, "{line}");
+        }
+    }
+}
+
+#[test]
+fn a_line_of_any_file_leads_to_its_history() {
+    let fixture = Fixture::new();
+    fixture.write("縁側/庭 の\n池.py", "def 掃く(庭):\n    return 1\n");
+    fixture.write("notes.txt", "fn sweep() {\n    1;\n}\n");
+    fixture.write("empty.rs", "");
+    let commit = fixture.commit("始まり");
+    let repository = fixture.open();
+    let open = |path: &str, line: &str| {
+        let row = file_row(path, None, DiffRange::Commit(commit.clone()));
+        open_line(&repository, &row, line)
+    };
+
+    let pond = "縁側/庭 の\n池.py";
+    let page = page_of_function(&repository, pond, "掃く");
+    assert_eq!(open(pond, "+    return 1"), page);
+    let notes = page_of_file(&repository, "notes.txt", "notes.txt");
+    assert_eq!(open("notes.txt", "+    1;"), notes);
+}
+
+/// Every line of such a diff is about the function, also one that was removed above it.
+#[test]
+fn a_line_in_the_diff_of_a_function_leads_to_that_function() {
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", source(&[("sweep", &["1", "2", "3"])]));
+    fixture.commit("始まり");
+    fixture.write("garden.rs", source(&[RAKE, ("sweep", &["1", "2", "3"])]));
+    fixture.commit("move");
+    let repository = fixture.open();
+    let detail = function(&repository, "garden.rs", "sweep");
+    let found = &detail.commits[0];
+    let range = DiffRange::Function {
+        tip: detail.tip.clone(),
+        lines: detail.function.lines.clone(),
+        commit: found.commit.sha.clone(),
+        nth: found.nth,
+        own_lines: found.own_lines.clone(),
+    };
+
+    let page = open_line(&repository, &file_row("garden.rs", None, range), "+    1;");
+
+    assert_eq!(page, page_of_function(&repository, "garden.rs", "sweep"));
+}
+
+/// The file was a.rs when the first commit was made. Another one has that name now.
+#[test]
+fn a_line_leads_to_a_function_of_the_file_whose_page_is_open() {
+    let fixture = Fixture::new();
+    fixture.write("a.rs", source(&[RAKE, ("sweep", &["1"]), WATER]));
+    let first = fixture.commit("始まり");
+    fixture.git(&["mv", "a.rs", "b.rs"]);
+    fixture.write("b.rs", source(&[WATER, RAKE]));
+    fixture.commit("rename");
+    fixture.write("a.rs", source(&[RAKE, ("sweep", &["1"])]));
+    fixture.commit("the old name again");
+    let repository = fixture.open();
+    let row = Origin {
+        page: Some(FileName {
+            path: RepoPath::new("b.rs"),
+            committed_as: RepoPath::new("b.rs"),
+        }),
+        ..file_row("a.rs", None, DiffRange::Commit(first))
+    };
+
+    assert_eq!(
+        open_line(&repository, &row, "+    7;"),
+        page_of_function(&repository, "b.rs", "rake")
+    );
+    let here = || Destination::Here { without: None };
+    assert_eq!(
+        open_line(&repository, &row, "+    1;"),
+        without(here(), "sweep")
+    );
+    let between = line_rows(&repository, &row, "+").remove(0);
+    assert_eq!(history_of(&repository, between), here());
+}
+
+/// The last commit has the function on other lines, or not at all.
+#[test]
+fn an_added_line_that_is_not_committed_leads_to_the_function_it_is_in_on_disk() {
+    let fixture = Fixture::new();
+    let sweep = ("sweep", &["1", "2"][..]);
+    fixture.write("garden.rs", source(&[RAKE, sweep]));
+    fixture.commit("始まり");
+    let sweep = ("sweep", &["1", "2", "3"][..]);
+    let on_disk = source(&[RAKE, ("brush", &["a", "b"]), WATER, sweep]);
+    fixture.write("garden.rs", on_disk + "// 庭\n");
+    fixture.write("untracked.rs", source(&[sweep]));
+    let repository = fixture.open();
+
+    let row = file_row("garden.rs", None, uncommitted(&repository));
+    let file = || page_of_file(&repository, "garden.rs", "garden.rs");
+    assert_eq!(
+        open_line(&repository, &row, "+    3;"),
+        page_of_function(&repository, "garden.rs", "sweep")
+    );
+    assert_eq!(
+        open_line(&repository, &row, "+    a;"),
+        without(file(), "brush")
+    );
+    assert_eq!(open_line(&repository, &row, "+// 庭"), file());
+
+    let row = file_row("untracked.rs", None, untracked(&repository));
+    assert_eq!(
+        open_line(&repository, &row, "+    3;"),
+        without(
+            page_of_file(&repository, "untracked.rs", "untracked.rs"),
+            "sweep"
+        )
+    );
+}
+
+/// On disk the function has another name and mostly other lines, so from there nobody would find it. In
+/// the last commit its lines are where the diff has them on its old side.
+#[test]
+fn a_line_that_was_there_before_leads_to_the_function_it_was_in() {
+    let fixture = Fixture::new();
+    let sweep = ("sweep", &["1", "2", "3", "4"][..]);
+    fixture.write("garden.rs", source(&[RAKE, WATER, sweep]));
+    fixture.commit("始まり");
+    let brush = ("brush", &["one", "two", "3", "four", "five"][..]);
+    fixture.write("garden.rs", source(&[brush, RAKE, WATER]));
+    let repository = fixture.open();
+    let page = page_of_function(&repository, "garden.rs", "sweep");
+
+    let row = file_row("garden.rs", None, uncommitted(&repository));
+    assert_eq!(open_line(&repository, &row, "-    2;"), page);
+
+    fixture.write("garden.rs", source(&[RAKE, WATER, brush]));
+    for line in ["-    2;", "     3;"] {
+        assert_eq!(open_line(&repository, &row, line), page, "{line}");
+    }
+
+    fixture.git(&["mv", "garden.rs", "庭.rs"]);
+    let row = file_row("庭.rs", Some("garden.rs"), uncommitted(&repository));
+    let Destination::Function { seen, detail, .. } = page else {
+        panic!("{page:?}");
+    };
+    let page = Destination::Function {
+        file: FileName {
+            path: RepoPath::new("庭.rs"),
+            committed_as: RepoPath::new("garden.rs"),
+        },
+        seen,
+        detail,
+    };
+    for line in ["-    2;", "     3;"] {
+        assert_eq!(open_line(&repository, &row, line), page, "{line}");
+    }
+}
+
+/// The function is on other lines in each work tree, in the last commit and on disk.
+#[test]
+fn a_line_of_another_work_tree_leads_to_the_function_here() {
+    let fixture = Fixture::new();
+    let sweep = |third| source(&[("sweep", &["1", "2", third, "4"])]);
+    fixture.write("garden.rs", sweep("3"));
+    fixture.commit("始まり");
+    let tree = add_worktree(&fixture, "tree", &["-b", "作業"]);
+    let above = |name| source(&[(name, &["5", "6", "7", "8", "9"])]) + "\n";
+    fs::write(tree.join("garden.rs"), above("brush") + &sweep("3")).unwrap();
+    commit_in(&fixture, &tree, "there");
+    let on_disk = above("brush") + &above("trim") + &sweep("three");
+    fs::write(tree.join("garden.rs"), on_disk).unwrap();
+    fs::write(tree.join("new.rs"), sweep("3")).unwrap();
+    fixture.write("garden.rs", source(&[RAKE, WATER]) + "\n" + &sweep("3"));
+    fixture.commit("here");
+    let repository = fixture.open();
+
+    let row = |path, range| file_row(path, None, range);
+    let work_tree = tree.clone();
+    let changed = row("garden.rs", DiffRange::Uncommitted { work_tree });
+    let page = page_of_function(&repository, "garden.rs", "sweep");
+    for line in ["-    3;", "+    three;", "     2;"] {
+        assert_eq!(open_line(&repository, &changed, line), page, "{line}");
+    }
+    let new = row("new.rs", DiffRange::Untracked { work_tree: tree });
+    assert_eq!(
+        open_line(&repository, &new, "+    3;"),
+        Destination::Nowhere
+    );
+}
+
+/// A person looks at the diff while somebody commits just this change. In the new commit the old numbers
+/// are those of other functions, and the numbers on disk are still right.
+#[test]
+fn a_line_is_found_after_the_change_was_committed() {
+    let fixture = Fixture::new();
+    let sweep = |third| ("sweep", ["1", "2", third, "4"]);
+    fixture.write("garden.rs", source(&[("sweep", &sweep("3").1), RAKE]));
+    fixture.commit("始まり");
+    let changed = source(&[WATER, ("sweep", &sweep("three").1), RAKE]);
+    fixture.write("garden.rs", changed);
+    let repository = fixture.open();
+    let row = file_row("garden.rs", None, uncommitted(&repository));
+    let line = |written| line_row(&repository, &row, written);
+    let [added, unchanged, removed] = ["+    three;", "     2;", "-    3;"].map(line);
+
+    fixture.commit("change");
+
+    let page = page_of_function(&repository, "garden.rs", "sweep");
+    assert_eq!(history_of(&repository, added), page);
+    assert_eq!(history_of(&repository, unchanged), page);
+    assert_eq!(
+        history_of(&repository, removed),
+        page_of_file(&repository, "garden.rs", "garden.rs")
+    );
+}
+
+/// The selected line reads the same in the other function, so only the lines around it can tell.
+#[test]
+fn a_line_that_is_no_longer_on_disk_is_in_no_function() {
+    let fixture = Fixture::new();
+    fixture.write("garden.rs", source(&[RAKE]));
+    fixture.commit("始まり");
+    let prune = ("prune", &["1", "2"][..]);
+    fixture.write("garden.rs", source(&[RAKE, prune]));
+    fixture.write("untracked.rs", source(&[prune]));
+    let repository = fixture.open();
+    let changed = file_row("garden.rs", None, uncommitted(&repository));
+    let new = file_row("untracked.rs", None, untracked(&repository));
+    let lines = [("garden.rs", changed), ("untracked.rs", new)].map(|(path, row)| {
+        let [text, end] = ["+    2;", "+}"].map(|line| line_row(&repository, &row, line));
+        (path, text, end)
+    });
+
+    let trim = ("trim", &["a", "b"][..]);
+    fixture.write("garden.rs", source(&[RAKE, trim]));
+    fixture.write("untracked.rs", source(&[trim]));
+
+    for (path, text, end) in lines {
+        let file = page_of_file(&repository, path, path);
+        assert_eq!(history_of(&repository, text), file, "{path}");
+        assert_eq!(history_of(&repository, end), file, "{path}");
+    }
+}
+
+/// The commit does not have the old name any more, so only the disk has the unchanged line.
+#[test]
+fn a_line_is_found_after_the_rename_of_its_file_was_committed() {
+    let fixture = Fixture::new();
+    fixture.write("old.rs", source(&[RAKE, WATER, ("sweep", &["1", "2"])]));
+    fixture.commit("始まり");
+    fixture.git(&["mv", "old.rs", "new.rs"]);
+    let changed = ("sweep", &["0", "1", "2"][..]);
+    fixture.write("new.rs", source(&[RAKE, WATER, changed]));
+    let repository = fixture.open();
+    let row = file_row("new.rs", Some("old.rs"), uncommitted(&repository));
+    let lines = ["+    0;", "     1;"].map(|line| line_row(&repository, &row, line));
+
+    fixture.commit("rename");
+
+    let page = page_of_function(&repository, "new.rs", "sweep");
+    let Destination::Function { seen, detail, .. } = page else {
+        panic!("{page:?}");
+    };
+    for line in lines {
+        let page = Destination::Function {
+            file: FileName {
+                path: RepoPath::new("new.rs"),
+                committed_as: RepoPath::new("old.rs"),
+            },
+            seen: seen.clone(),
+            detail: detail.clone(),
+        };
+        assert_eq!(history_of(&repository, line), page);
+    }
+}
+
+/// git takes the returns away before it compares if it is told to, and hiroen reads the file as it is.
+#[test]
+fn a_line_on_disk_is_found_with_any_line_ending_and_without_the_last_one() {
+    for (autocrlf, committed_end) in [("input", "\n"), ("false", "\r\n")] {
+        let fixture = Fixture::new();
+        fixture.git(&["config", "core.autocrlf", autocrlf]);
+        let sweep = |lines| source(&[RAKE, ("sweep", lines)]);
+        let content = sweep(&["1", "2"]).replace('\n', committed_end);
+        fixture.write("garden.rs", content);
+        fixture.commit("始まり");
+        let content = sweep(&["1", "2", "3"]).replace('\n', "\r\n");
+        fixture.write("garden.rs", content.trim_end());
+        let repository = fixture.open();
+        let row = file_row("garden.rs", None, uncommitted(&repository));
+
+        let page = open_line(&repository, &row, "+    3;");
+
+        let expected = page_of_function(&repository, "garden.rs", "sweep");
+        assert_eq!(page, expected, "{autocrlf}");
+    }
+}
+
+/// The diff counts the lines that the filter leaves, so its numbers are not those on disk. There another
+/// line of a function has the number.
+#[test]
+fn a_line_that_a_filter_has_moved_is_in_no_function() {
+    let fixture = Fixture::new();
+    fixture.write(".gitattributes", "*.rs filter=notes\n");
+    fixture.git(&["config", "filter.notes.clean", "sed '/note/d'"]);
+    fixture.write("garden.rs", source(&[RAKE, WATER]));
+    fixture.commit("始まり");
+    let notes = "// note\n".repeat(2);
+    let changed = ("water", &["4", "5", "5.5", "6"][..]);
+    fixture.write("garden.rs", notes + &source(&[RAKE, changed]));
+    let repository = fixture.open();
+    let row = file_row("garden.rs", None, uncommitted(&repository));
+
+    let page = open_line(&repository, &row, "+    5.5;");
+
+    assert_eq!(page, page_of_file(&repository, "garden.rs", "garden.rs"));
+}
+
+/// Whatever takes the place of the file, its content would still have the line.
+#[test]
+fn no_function_is_looked_for_where_no_ordinary_file_is() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let on_disk = source(&[("sweep", &["1", "2"])]);
+    fixture.write("room/garden.rs", source(&[("sweep", &["1"])]));
+    fixture.commit("始まり");
+    fixture.write("room/garden.rs", &on_disk);
+    fixture.write("copy.rs", &on_disk);
+    let repository = fixture.open();
+    let row = file_row("room/garden.rs", None, uncommitted(&repository));
+    let line = line_row(&repository, &row, "+    2;");
+    let page = || page_of_file(&repository, "room/garden.rs", "room/garden.rs");
+    let place = root.join("room/garden.rs");
+    let assert_none = |what: &str| {
+        assert_eq!(history_of(&repository, line.clone()), page(), "{what}");
+    };
+
+    fs::write(&place, on_disk.clone() + &"// 庭\n".repeat(80_000)).unwrap();
+    assert_none("a long file");
+    fs::remove_file(&place).unwrap();
+    assert_none("nothing");
+    symlink(root.join("copy.rs"), &place).unwrap();
+    assert_none("a link");
+    fs::remove_file(&place).unwrap();
+    fs::create_dir(&place).unwrap();
+    assert_none("a folder");
+    fs::remove_dir_all(root.join("room")).unwrap();
+    fixture.write("room", "");
+    assert_none("a file where the folder was");
+
+    fs::remove_file(root.join("room")).unwrap();
+    fixture.write("room/garden.rs", &on_disk);
+    fs::set_permissions(&place, PermissionsExt::from_mode(0o000)).unwrap();
+    assert_eq!(
+        repository.answer(&Query::HistoryOf(line.into())),
+        Err(GitError::Unreadable {
+            path: RepoPath::new("room/garden.rs"),
+            reason: "Permission denied (os error 13)".to_owned()
+        })
+    );
+}
+
+/// The other work tree looks at the file of a branch without a commit, and the file here has one.
+#[test]
+fn a_line_before_the_first_commit_is_in_its_function_on_disk() {
+    let fixture = Fixture::new();
+    let sweep = ("sweep", &["1", "2"][..]);
+    fixture.write("garden.rs", source(&[sweep]));
+    fixture.git(&["add", "garden.rs"]);
+    let repository = fixture.open();
+    let row = file_row("garden.rs", None, uncommitted(&repository));
+    let page = open_line(&repository, &row, "+    2;");
+    let file = page_of_file(&repository, "garden.rs", "garden.rs");
+    assert_eq!(page, without(file, "sweep"));
+
+    fixture.commit("始まり");
+    let tree = add_worktree(&fixture, "tree", &["--orphan", "-b", "pages"]);
+    fs::write(tree.join("garden.rs"), source(&[RAKE, sweep])).unwrap();
+    let added = fixture.git_in(&tree, &["add", "garden.rs"]);
+    assert!(added.status.success());
+    let range = DiffRange::Uncommitted { work_tree: tree };
+    let row = file_row("garden.rs", None, range);
+    let page = open_line(&repository, &row, "+    2;");
+    assert_eq!(page, page_of_function(&repository, "garden.rs", "sweep"));
+}
+
 #[test]
 fn compares_a_root_commit_with_nothing_and_a_merge_with_its_first_parent() {
     let fixture = Fixture::new();
@@ -3228,6 +4305,20 @@ fn changes_nothing_starts_nothing_and_connects_to_nobody() {
     let is_shown =
         |answer: &&Answer| matches!(answer, Answer::Diff(patch) if patch.hunks.len() == 1);
     assert!(patches.iter().all(is_shown), "{patches:#?}");
+    // The sources had another name before, so a line of an older commit asks where they went.
+    for name in ["textconv", "driver"] {
+        let leads_on = |(query, answer): &(Query, Result<Answer, GitError>)| {
+            let (Query::HistoryOf(origin), Ok(Answer::HistoryOf(page))) = (query, answer) else {
+                return false;
+            };
+            let Destination::Function { file, .. } = page else {
+                return false;
+            };
+            origin.target.path == RepoPath::new(format!("{name}.rs"))
+                && file.path == RepoPath::new(format!("{name}-renamed.rs"))
+        };
+        assert!(answers.iter().any(leads_on), "{name}");
+    }
     let failures: Vec<_> = answers
         .iter()
         .filter_map(|(query, answer)| Some((query, answer.as_ref().err()?.to_string())))
