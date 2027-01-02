@@ -8,6 +8,11 @@
 //!
 //! With the name of a function after that it times the page of the file instead, up to its functions,
 //! and the page of this function: `cargo bench --bench latency -- ~/dotfiles float.lua toggle`.
+//!
+//! With an `H`, the start of a SHA and a path it times the pages that `H` opens from this file of this
+//! commit and from the first line it changed, which has to be in a function:
+//! `cargo bench --bench latency -- ~/dotfiles H c710ad5 float.lua`. With `disk` and not a SHA it does the
+//! same for the first change that is not committed.
 
 #[path = "../tests/pty/mod.rs"]
 mod pty;
@@ -31,11 +36,13 @@ fn main() {
         .next()
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
     println!("{} ({RUNS} runs, {ROWS} rows)", directory.display());
-    if let Some(text) = arguments.next() {
-        return match arguments.next() {
-            Some(function) => functions(&directory, &text, &function),
-            None => search(&directory, &text),
-        };
+    let rest: Vec<String> = arguments.collect();
+    match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => {}
+        ["H", commit, file] => return history(&directory, commit, file),
+        [text, function] => return functions(&directory, text, function),
+        [text] => return search(&directory, text),
+        _ => panic!("what to time: {rest:?}"),
     }
 
     let mut open = Vec::new();
@@ -193,6 +200,103 @@ fn functions(directory: &Path, text: &str, function: &str) {
     }
     report("→ function", into_function);
     report("→ its newest commit", into_diff);
+}
+
+/// What `H` opens, in a hiroen that has not looked for the functions of any file yet: the page of the
+/// function around the first line that was removed and around the one that replaced it, from there the page
+/// of its file, and the same page from the row of the file. Then a key pressed while hiroen looks.
+fn history(directory: &Path, commit: &str, file: &str) {
+    let mut from_removed = Vec::new();
+    let mut from_added = Vec::new();
+    let mut on_to_file = Vec::new();
+    let mut into_file = Vec::new();
+    let mut meanwhile = Vec::new();
+    let is_function =
+        |screen: &str| screen.contains(" › FUNCTION  ") && screen.contains("  COMMITS ");
+    let is_file = |screen: &str| {
+        let header = screen.lines().next().unwrap_or_default();
+        header.contains(" › ")
+            && !header.contains(" › COMMIT  ")
+            && !header.contains(" › FUNCTION  ")
+            && screen.contains("  COMMITS ")
+    };
+    let list = if commit == "disk" {
+        "WORKTREES"
+    } else {
+        "  FILES "
+    };
+    for run in 0..RUNS {
+        for (marker, times) in [(" - ", &mut from_removed), (" + ", &mut from_added)] {
+            let mut terminal = open_first_change(directory, commit, file, marker);
+            let pressed = Instant::now();
+            terminal.press("H");
+            times.push(terminal.wait_until("the page of a function", is_function) - pressed);
+            if marker == " + " {
+                let pressed = Instant::now();
+                terminal.press("H");
+                on_to_file.push(terminal.wait_until("the page of its file", is_file) - pressed);
+                for shown in [" › FUNCTION  ", "@@", list] {
+                    terminal.press(key::LEFT);
+                    terminal.wait_for(shown);
+                }
+                let pressed = Instant::now();
+                terminal.press("H");
+                into_file.push(terminal.wait_until("the page of a file", is_file) - pressed);
+            }
+            terminal.press("q");
+            terminal.wait_for_exit();
+        }
+        if run % 2 == 0 {
+            let mut terminal = open_first_change(directory, commit, file, " - ");
+            let before = terminal.selected();
+            terminal.press("H");
+            let pressed = Instant::now();
+            terminal.press(key::DOWN);
+            let has_moved = |screen: &str| {
+                let selected = screen.lines().find(|line| line.contains('▎'));
+                selected.is_some_and(|line| line.trim() != before)
+            };
+            meanwhile.push(terminal.wait_until("another selected row", has_moved) - pressed);
+            terminal.press("q");
+            terminal.wait_for_exit();
+        }
+    }
+    report("H on a removed line", from_removed);
+    report("H on an added line", from_added);
+    report("H once more → its file", on_to_file);
+    report("H on the row of the file", into_file);
+    report("↓ right after H", meanwhile);
+}
+
+/// The diff of a file in a commit or of the first change on disk, with the first line selected that has this
+/// marker. Three lines stand above the first one that changed.
+fn open_first_change(directory: &Path, commit: &str, file: &str, marker: &str) -> Terminal {
+    let mut terminal = Terminal::open(directory, &[]);
+    terminal.wait_for("WORKTREES");
+    if commit != "disk" {
+        terminal.press(&format!("/{commit}"));
+        terminal.wait_for("  COMMITS 1");
+        terminal.press(key::RIGHT);
+        terminal.wait_for("  FILES ");
+        terminal.press(&format!("/{file}"));
+        terminal.wait_for("  FILES 1");
+        terminal.press(key::ESCAPE);
+    }
+    terminal.wait_until("the row of the file", |screen| {
+        let selected = screen.lines().find(|line| line.contains('▎'));
+        !screen.contains(&format!("/{file}▏")) && selected.is_some_and(|line| line.contains(file))
+    });
+    terminal.press(key::RIGHT);
+    terminal.wait_for("@@");
+    let downs = if marker == " - " { 3 } else { 4 };
+    terminal.press(&key::DOWN.repeat(downs));
+    terminal.wait_until("the changed line", |screen| {
+        let selected = screen.lines().find(|line| line.contains('▎'));
+        selected.is_some_and(|line| line.contains(marker))
+    });
+    // The colors of the diff and the refresh of the start would count as well.
+    terminal.settle(Duration::from_millis(300));
+    terminal
 }
 
 /// From the key to the rows it leaves. The letter itself can be on the screen before them.
