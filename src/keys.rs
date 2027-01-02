@@ -46,6 +46,7 @@ const STANDARD: [(&str, &[Standard]); 3] = [
                 Action::Open,
                 &[KeyCode::Right, KeyCode::Char('l'), KeyCode::Enter],
             ),
+            ("history", Action::History, &[KeyCode::Char('H')]),
             ("back", Action::Back, &[KeyCode::Left, KeyCode::Char('h')]),
             ("back_or_close", Action::Leave, &[KeyCode::Esc]),
             ("close", Action::Quit, &[KeyCode::Char('q')]),
@@ -323,12 +324,12 @@ impl Keys {
     /// What the footer explains, each with the first key of its action. What has no key is left out.
     pub fn hints(&self) -> Hints {
         let label = |action| self.first(action, is_any).map(Key::label);
-        let page = |back: Option<String>, search: Option<String>, close: String| {
+        let page = |back: Option<String>, own: (Option<String>, &'static str), close: String| {
             line(vec![
                 (self.select_label(is_any), "select"),
                 (label(Action::Open), "open"),
                 (back, "back"),
-                (search, "search"),
+                own,
                 (label(Action::Help), "keys"),
                 (label(Action::Copy), "copy"),
                 (Some(close), "close"),
@@ -339,12 +340,14 @@ impl Keys {
         let leave = label(Action::Leave).unwrap_or_else(|| quit.clone());
         // The key that opened the list closes it too, so there is always one to name.
         let from_list = back.clone().or_else(|| label(Action::Help));
-        let search = label(Action::Search);
+        let search = (label(Action::Search), "search");
+        // `H` works on most pages, but only here is there room for it beside the others.
+        let history = (label(Action::History), "history");
         Hints {
             first_page: page(None, search.clone(), leave),
             list: line(vec![(from_list, "back"), (Some(quit.clone()), "close")]),
             nested: page(back.clone(), search, quit.clone()),
-            diff: page(back, None, quit),
+            diff: page(back, history, quit),
             typing: self.typing_hints(),
         }
     }
@@ -458,7 +461,7 @@ pub struct Hints {
     pub first_page: String,
     /// On a page that was opened from another one.
     pub nested: String,
-    /// The same on a diff, which cannot be searched.
+    /// The same on a diff, which cannot be searched and has the key for a history instead.
     pub diff: String,
     /// While a search takes the text.
     pub typing: String,
@@ -507,6 +510,7 @@ mod tests {
             (KeyCode::Right, Action::Open),
             (KeyCode::Char('l'), Action::Open),
             (KeyCode::Enter, Action::Open),
+            (KeyCode::Char('H'), Action::History),
             (KeyCode::Left, Action::Back),
             (KeyCode::Char('h'), Action::Back),
             (KeyCode::Esc, Action::Leave),
@@ -749,7 +753,7 @@ mod tests {
     #[test]
     fn the_standard_keys_pass_the_check_of_the_file() {
         let bindings = Keys::default().0;
-        assert_eq!(bindings.len(), 16);
+        assert_eq!(bindings.len(), 17);
         for key in bindings.iter().flat_map(|binding| &binding.keys) {
             assert_eq!(key.to_string().parse(), Ok(*key), "{key}");
         }
@@ -892,8 +896,20 @@ mod tests {
         let hints = Keys::default().hints();
         assert_eq!(
             hints.diff,
-            "↑↓ select   → open   ← back   ? keys   y copy   q close"
+            "↑↓ select   → open   ← back   H history   ? keys   y copy   q close"
         );
+        for (own, expected) in [
+            (
+                &["ctrl+f", "H"][..],
+                "↑↓ select   → open   ← back   Ctrl-F history   ? keys   y copy   q close",
+            ),
+            (
+                &[],
+                "↑↓ select   → open   ← back   ? keys   y copy   q close",
+            ),
+        ] {
+            assert_eq!(with(&[("history", own)]).hints().diff, expected);
+        }
         assert_eq!(
             hints.typing,
             "type to narrow   ↑↓ select   → open   Tab next section   Esc clear"

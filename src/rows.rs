@@ -13,9 +13,10 @@ use crate::{
     keys::Group,
     model::{
         Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail, Contents,
-        DiffRange, DiffTarget, Divergence, FileCommit, FileName, Function, FunctionDetail, Head,
-        LineKind, Lineage, Overview, Patch, PatchLine, Query, RefLabel, RepoPath, SeenFunction,
-        Sha, Standing, SyntaxSpans, Timestamp, Worktree, WorktreeDetail, WorktreeState,
+        DiffLine, DiffRange, DiffTarget, Divergence, FileCommit, FileName, Function,
+        FunctionDetail, Head, LineKind, Lineage, Overview, Patch, PatchLine, Query, RefLabel,
+        RepoPath, SeenFunction, Sha, Standing, SyntaxSpans, Timestamp, Worktree, WorktreeDetail,
+        WorktreeState,
     },
     search::Known,
     text,
@@ -1100,6 +1101,19 @@ pub fn diff_header(path: &RepoPath, patch: &Patch) -> Option<Vec<Span>> {
 
 pub fn patch_lines(patch: &Patch) -> impl Iterator<Item = &PatchLine> {
     patch.hunks.iter().flat_map(|hunk| &hunk.lines)
+}
+
+/// The line of a patch that has `before` others above it, with its hunk.
+pub fn diff_line(patch: &Patch, before: usize) -> Option<DiffLine> {
+    let mut index = before;
+    for hunk in &patch.hunks {
+        if index < hunk.lines.len() {
+            let hunk = hunk.clone();
+            return Some(DiffLine { hunk, index });
+        }
+        index -= hunk.lines.len();
+    }
+    None
 }
 
 fn line_row(

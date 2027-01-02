@@ -36,6 +36,7 @@ These are the standard keys. The [configuration](#configuration) can change them
 |---|---|
 | `↑` `↓`, `k` `j` | Move the selection. The view scrolls at its edge |
 | `→`, `l`, `Enter` | Open |
+| `H` | Open the history of the selected file, or of the function on the selected line of a diff |
 | `←`, `h` | Back, to the row you came from |
 | `Tab`, `Shift-Tab` | Next, previous heading or hunk |
 | `PageUp`, `PageDown`, `Space` | One screen up or down |
@@ -252,6 +253,7 @@ last = ["G"]
 next_section = ["tab"]              # the next heading or hunk
 previous_section = ["shift+tab"]
 open = ["right", "l", "enter"]
+history = ["H"]                     # of the selected file or function
 back = ["left", "h"]
 back_or_close = ["esc"]             # closes hiroen on the first screen
 close = ["q"]

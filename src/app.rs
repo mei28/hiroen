@@ -12,10 +12,11 @@ use ratatui::layout::Rect;
 
 use crate::{
     git::GitError,
+    history::{Arrival, Place, Way},
     keys::{Hints, Keys},
     model::{
-        Answer, Contents, DiffRange, FileCommit, Overview, Patch, PatchLine, Query, RECENT_COMMITS,
-        RepoPath, SyntaxSpans, Timestamp,
+        Answer, Contents, DiffLine, DiffRange, FileCommit, Overview, Patch, PatchLine, Query,
+        RECENT_COMMITS, RepoPath, SyntaxSpans, Timestamp,
     },
     rows::{self, Item, Kind, Open, Row, RowId, Span},
     search::{self, Words},
@@ -42,6 +43,8 @@ pub enum Action {
     NextGroup,
     PreviousGroup,
     Open,
+    /// Opens the history of the file or function in the selected row.
+    History,
     Back,
     /// Back, or quit on the first page.
     Leave,
@@ -116,6 +119,10 @@ const TOAST_LASTS: Duration = Duration::from_millis(1800);
 /// How long a page may load before it replaces the one it was opened from. An answer within
 /// this time shows without an empty page in between.
 const LOADING_SHOWS_AFTER: Duration = Duration::from_millis(60);
+
+/// How long git may look for a history before the footer says so. The page stays as it is meanwhile, so this
+/// can be longer than for one that loads.
+const LOOKING_SHOWS_AFTER: Duration = Duration::from_millis(200);
 
 pub struct App {
     repository: String,
@@ -222,6 +229,7 @@ impl App {
             Action::PreviousGroup => list.previous_group(height),
             Action::Click { y } => return self.click(y, now),
             Action::Open => return self.open(now),
+            Action::History => return self.open_history(now),
             Action::Copy => return self.copy(now),
             Action::Help | Action::Back | Action::Leave if self.help.is_some() => self.help = None,
             Action::Search => return self.start_search(now),
@@ -289,6 +297,9 @@ impl App {
         answer: Result<Answer, GitError>,
         now: Now,
     ) -> Vec<Effect> {
+        if self.pages().any(|page| page.looks_with(load)) {
+            return self.arrive(load, answer, now);
+        }
         if let Ok(Answer::Overview(overview)) = &answer {
             let histories = self.nested.iter_mut();
             for page in histories.filter(|page| page.query == Query::History) {
@@ -412,7 +423,9 @@ impl App {
     /// Whether anything `load` still sends would be shown.
     pub fn wants(&self, load: LoadId) -> bool {
         self.pages().any(|page| {
-            page.waits_for(load) || matches!(&page.state, State::Diff(diff) if diff.load == load)
+            page.waits_for(load)
+                || page.looks_with(load)
+                || matches!(&page.state, State::Diff(diff) if diff.load == load)
         })
     }
 
@@ -423,7 +436,8 @@ impl App {
             State::Loading { shows_at } => Some(shows_at),
             _ => None,
         };
-        let times = toast.into_iter().chain(loading);
+        let looking = self.looking().map(|looking| looking.shows_at);
+        let times = toast.into_iter().chain(loading).chain(looking);
         times.filter(|time| *time > now.instant).min()
     }
 
@@ -436,7 +450,13 @@ impl App {
         };
         let toast = self.toast.as_ref();
         let toast = toast.filter(|toast| now.instant < toast.until);
-        let message = toast.map(|toast| &toast.text).or(self.error.as_ref());
+        let looking = self.looking();
+        let looking = looking.filter(|looking| looking.shows_at <= now.instant);
+        // An error can stay for long, and would hide that the key has done something.
+        let message = toast
+            .map(|toast| &toast.text)
+            .or(looking.map(|looking| &looking.note))
+            .or(self.error.as_ref());
         let footer = |hints| message.map_or(Footer::Hints(hints), Footer::Message);
         if let Some(list) = &self.help {
             return View {
@@ -489,6 +509,14 @@ impl App {
         self.nested.last_mut().unwrap_or(&mut self.overview)
     }
 
+    /// What the person still waits for after `H`. On another page or row, or on the list of keys, they do
+    /// something else by now, and from a page that opens Left would not lead back to the row they asked about.
+    fn looking(&self) -> Option<&Looking> {
+        let page = self.top();
+        let looking = page.looking.as_ref().filter(|_| self.help.is_none())?;
+        (looking.row == page.shown().selected).then_some(looking)
+    }
+
     /// The rows that the keys and the mouse act on.
     fn list(&self) -> &List {
         self.help.as_ref().unwrap_or(self.top().shown())
@@ -534,11 +562,104 @@ impl App {
 
     fn open(&mut self, now: Now) -> Vec<Effect> {
         let open = self.list().item().and_then(|item| item.open.clone());
-        open.map_or(vec![], |open| self.follow(open, now))
+        open.map_or(vec![], |open| self.follow(open, None, now))
     }
 
-    /// Opens the page, or says why there is none.
-    fn follow(&mut self, open: Open, now: Now) -> Vec<Effect> {
+    fn open_history(&mut self, now: Now) -> Vec<Effect> {
+        match self.way_to_history() {
+            None => vec![],
+            Some(Way::Open(open)) => self.follow(open, None, now),
+            Some(Way::Ask(origin)) => self.look_for(Query::HistoryOf(origin), now),
+        }
+    }
+
+    /// None also while the list of keys is open.
+    fn way_to_history(&self) -> Option<Way> {
+        if self.help.is_some() {
+            return None;
+        }
+        let page = self.top();
+        let below = self.nested.iter().nth_back(1);
+        let overview = self.overview.overview();
+        let place = Place {
+            page: &page.query,
+            below: below.map(|page| &page.query),
+            row: page.shown().item(),
+            line: page.line(),
+            work_tree: overview.map(|overview| overview.work_tree.as_path()),
+        };
+        place.way()
+    }
+
+    /// Asks git where a history is, unless that is on its way already.
+    fn look_for(&mut self, query: Query, now: Now) -> Vec<Effect> {
+        let looking = self.top().looking.as_ref();
+        if looking.is_some_and(|looking| looking.query == query) {
+            return vec![];
+        }
+        // It can be about another row, such as why that one has no history.
+        self.toast = None;
+        let load = self.loads.next();
+        let page = self.top_mut();
+        page.looking = Some(Looking {
+            load,
+            query: query.clone(),
+            row: page.shown().selected.clone(),
+            note: Span::new(Role::Dim, "Looking for the history…"),
+            shows_at: now.instant + LOOKING_SHOWS_AFTER,
+        });
+        vec![Effect::Load {
+            load,
+            query,
+            shown: None,
+        }]
+    }
+
+    /// Takes the answer to `look_for`. It opens something only if the person still waits for it.
+    fn arrive(&mut self, load: LoadId, answer: Result<Answer, GitError>, now: Now) -> Vec<Effect> {
+        let is_awaited = self.looking().is_some_and(|looking| looking.load == load);
+        for page in self.pages_mut() {
+            page.looking.take_if(|looking| looking.load == load);
+        }
+        let destination = match answer {
+            Ok(Answer::HistoryOf(destination)) => destination,
+            Ok(answer) => unreachable!("where a history is was answered with {answer:?}"),
+            Err(error) => {
+                self.keep_error(in_the_footer(&error));
+                return vec![];
+            }
+        };
+        if !is_awaited {
+            return vec![];
+        }
+        let overview = self.overview.overview();
+        let changes = overview.map_or(&[][..], |overview| &overview.changes);
+        let Arrival { page, message } = Arrival::at(destination, changes);
+        let mut effects = vec![];
+        if let Some((page, answer)) = page {
+            // The page has its answer from the start. So it is never empty, and nothing is asked twice.
+            effects = self.follow(page, Some(load), now);
+            self.show(load, Ok(answer), now);
+        }
+        // A page that opens takes away what was said before it.
+        if let Some(message) = message {
+            self.say(message, now);
+        }
+        effects
+    }
+
+    /// Says at once what no refresh has asked for, until one works. The end of a refresh that is running
+    /// already does not take it away.
+    fn keep_error(&mut self, error: Span) {
+        if let Some(refresh) = &mut self.refresh {
+            refresh.error.get_or_insert_with(|| error.clone());
+        }
+        self.error = Some(error);
+    }
+
+    /// Opens the page, or says why there is none. `load` is the one that has the answer to its question,
+    /// if it was asked before.
+    fn follow(&mut self, open: Open, load: Option<LoadId>, now: Now) -> Vec<Effect> {
         match open {
             Open::Say(text) => {
                 self.say(text, now);
@@ -548,6 +669,7 @@ impl App {
                 // It can be about a row of the page that is left, such as why it does not open.
                 self.toast = None;
                 let mut page = Page::new(query, header, now);
+                page.load = load;
                 let effects = page.ask(&mut self.loads);
                 self.nested.push(page);
                 effects
@@ -594,6 +716,20 @@ struct Page {
     functions: Option<Functions>,
     /// While the line for it is open.
     search: Option<Search>,
+    /// After `H`, until git has said where the history is.
+    looking: Option<Looking>,
+}
+
+/// A question about where the history of a row is. It belongs to the page of the row, so that leaving the
+/// page drops it.
+struct Looking {
+    load: LoadId,
+    query: Query,
+    /// The one that was selected. None on a diff without a line.
+    row: Option<RowId>,
+    /// What the footer says from `shows_at` on.
+    note: Span,
+    shows_at: Instant,
 }
 
 enum State {
@@ -681,6 +817,7 @@ impl Page {
             },
             load: None,
             search: None,
+            looking: None,
         }
     }
 
@@ -689,6 +826,16 @@ impl Page {
             State::Overview(overview) => Some(overview),
             _ => None,
         }
+    }
+
+    /// The selected line of a diff.
+    fn line(&self) -> Option<DiffLine> {
+        let State::Diff(diff) = &self.state else {
+            return None;
+        };
+        // The lines of the patch are the only rows of a diff that can be selected.
+        let above = self.list.rows[..self.list.index()?].iter();
+        rows::diff_line(&diff.patch, above.filter(|row| is_item(row)).count())
     }
 
     /// The rows on the screen: all of them, or what a search leaves.
@@ -814,6 +961,10 @@ impl Page {
                     if is_first && self.is_diff_of_a_function() {
                         self.list.show_first_change(height);
                     }
+                    // A line is selected because there are lines now, and not because the person went there.
+                    if let Some(looking) = &mut self.looking {
+                        looking.row = looking.row.take().or(self.list.selected.clone());
+                    }
                 }
                 self.take_error_of_functions()
             }
@@ -870,6 +1021,13 @@ impl Page {
         let functions = self.functions.as_ref();
         let loads = [self.load, functions.and_then(|functions| functions.load)];
         loads.contains(&Some(load))
+    }
+
+    /// The answer is not for the page itself, so this is not a part of `waits_for`.
+    fn looks_with(&self, load: LoadId) -> bool {
+        self.looking
+            .as_ref()
+            .is_some_and(|looking| looking.load == load)
     }
 
     /// Too early to say that it is loading.

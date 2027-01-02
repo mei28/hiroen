@@ -8,6 +8,7 @@ pub mod config;
 pub mod functions;
 pub mod git;
 pub mod highlight;
+mod history;
 pub mod keys;
 pub mod model;
 pub mod patch;
