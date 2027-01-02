@@ -542,10 +542,15 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
     terminal.press("q");
     assert!(terminal.wait_for_exit().success());
 
-    assert_eq!(fixture.changed_since(&before), [] as [PathBuf; 0]);
+    assert_only_read(&fixture, &before);
+}
+
+/// Nothing has changed since `before`, nobody was called, and git was started only to read.
+fn assert_only_read(fixture: &Fixture, before: &BTreeMap<PathBuf, Vec<u8>>) {
+    assert_eq!(fixture.changed_since(before), [] as [PathBuf; 0]);
     assert!(!fixture.was_called_over_the_network());
 
-    // Reads only, by name. A new kind of read has to be added here on purpose.
+    // By name. A new kind of read has to be added here on purpose.
     let known = [
         "--version",
         "version",
@@ -568,6 +573,87 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
     for name in fixture.started() {
         assert!(known.contains(&name.as_str()), "unexpected: git {name}");
     }
+}
+
+/// Presses `H` on the first row with `text`, waits for what it `opens`, and goes back to that row.
+fn visit_the_history(terminal: &mut Terminal, text: &str, opens: &str) {
+    select(terminal, text);
+    // The page of a file can have a row with the same text, so the header counts too.
+    let place = |page: &str| {
+        let row = page.lines().find(|line| line.contains('▎'));
+        let header = page.lines().next();
+        [header, row].map(|line| line.map(|line| line.trim().to_owned()))
+    };
+    let before = place(&terminal.text());
+    terminal.press("H");
+    terminal.wait_for(opens);
+    terminal.press(key::LEFT);
+    terminal.wait_until("the row it came from", |page| place(page) == before);
+}
+
+/// From each kind of list, and from the diffs in them.
+#[test]
+fn the_history_of_any_row_leaves_the_repository_as_it_was() {
+    let fixture = Fixture::new();
+    let before = fixture.snapshot();
+    let mut terminal = fixture.open();
+
+    // Changes, and a line that the last commit has in a function.
+    visit_the_history(&mut terminal, "lib.rs", "COMMITS 60");
+    visit_the_history(&mut terminal, "staged.txt", "This file has no commit yet");
+    visit_the_history(&mut terminal, "新しい部屋", "This file has no commit yet");
+    select(&mut terminal, "lib.rs");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("let step = 61");
+    visit_the_history(&mut terminal, "// line 18", "COMMITS 60");
+    visit_the_history(&mut terminal, "let step = 61", "› FUNCTION  paint");
+    select(&mut terminal, "let step = 60");
+    terminal.press("H");
+    terminal.wait_for("› FUNCTION  paint");
+    terminal.press("H");
+    terminal.wait_for("FUNCTIONS 2");
+    for shown in ["› FUNCTION  paint", "@@", "WORKTREES"] {
+        terminal.press(key::LEFT);
+        terminal.wait_for(shown);
+    }
+
+    // A file of a commit, and a line of it.
+    select(&mut terminal, "広縁に椅子");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("FILES");
+    visit_the_history(&mut terminal, "障子.txt", "COMMITS 1");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("三");
+    visit_the_history(&mut terminal, "三", "COMMITS 1");
+    terminal.press(key::LEFT);
+    terminal.wait_for("FILES");
+    terminal.press(key::LEFT);
+    terminal.wait_for("WORKTREES");
+
+    // A branch and a worktree, each with a file that HEAD never had.
+    select(&mut terminal, "side-work  docs");
+    terminal.press("H");
+    terminal.wait_for("No history here: this row names no file");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("COMMITS ONLY HERE");
+    select(&mut terminal, "side.md");
+    terminal.press("H");
+    terminal.wait_for("No history here: HEAD never had this file");
+    terminal.press(key::LEFT);
+    terminal.wait_for("WORKTREES");
+    select(&mut terminal, "/other-tree");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("CHANGED SINCE MAIN");
+    visit_the_history(&mut terminal, "+1 −0", "COMMITS 60");
+    visit_the_history(&mut terminal, "+2 −0", "COMMITS 60");
+    terminal.press("g");
+    terminal.press(key::RIGHT);
+    terminal.wait_for("only on disk");
+    visit_the_history(&mut terminal, "only on disk", "COMMITS 60");
+
+    terminal.press("q");
+    assert!(terminal.wait_for_exit().success());
+    assert_only_read(&fixture, &before);
 }
 
 /// In either work tree, the new time of one unchanged file is enough for git to write. The option
