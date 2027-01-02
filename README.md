@@ -421,6 +421,8 @@ The film at the top was recorded in a theme with few colors. This is the first s
   a part of the function.
 - If a file was renamed and a new one was written under its old name, `H` on an older commit opens the history of the
   new one. That history has the commit too.
+- If a file has several functions of one name, such as methods of two classes, and the one on the line was rewritten
+  since, `H` can open another of them or say that the last commit does not have it.
 - A merge that changed only a neighbor of a function can be in its history. Its diff then says `No differences`. The
   commit that added the function can show removed lines of what stood in its place, such as another function.
 - A repository that is only found through `GIT_DIR` does not open. hiroen drops the inherited `GIT_`
