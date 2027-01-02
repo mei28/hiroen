@@ -15,8 +15,9 @@ use hiroen::{
     model::{
         Answer, Branch, BranchDetail, ChangeKind, ChangedFile, Churn, Commit, CommitDetail,
         Contents, DiffRange, DiffTarget, Divergence, FileCommit, Function, FunctionCommit,
-        FunctionDetail, Head, LineKind, Lineage, Overview, Patch, Query, RECENT_COMMITS, RefLabel,
-        RepoPath, SeenFunction, Sha, SinceBase, Standing, Worktree, WorktreeDetail, WorktreeState,
+        FunctionDetail, Head, LineKind, Lineage, Overview, Patch, PatchLine, Query, RECENT_COMMITS,
+        RefLabel, RepoPath, SeenFunction, Sha, SinceBase, Standing, Worktree, WorktreeDetail,
+        WorktreeState,
     },
 };
 use support::{
@@ -99,15 +100,17 @@ fn written(patch: &Patch) -> Vec<String> {
         .hunks
         .iter()
         .flat_map(|hunk| &hunk.lines)
-        .map(|line| {
-            let marker = match line.kind {
-                LineKind::Context => ' ',
-                LineKind::Added => '+',
-                LineKind::Removed => '-',
-            };
-            format!("{marker}{}", line.text)
-        })
+        .map(written_line)
         .collect()
+}
+
+fn written_line(line: &PatchLine) -> String {
+    let marker = match line.kind {
+        LineKind::Context => ' ',
+        LineKind::Added => '+',
+        LineKind::Removed => '-',
+    };
+    format!("{marker}{}", line.text)
 }
 
 fn subjects(commits: &[Commit]) -> Vec<&str> {

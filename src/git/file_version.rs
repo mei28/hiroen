@@ -5,7 +5,8 @@ use std::path::Path;
 use super::{
     GitError, ask,
     command::{self, Read},
-    diff, parse,
+    diff,
+    parse::{self, EntryKind, TreeEntry},
 };
 use crate::model::{RepoPath, Sha};
 
@@ -16,25 +17,38 @@ pub(super) struct FileVersion {
     pub(super) version: Sha,
 }
 
+impl FileVersion {
+    /// A folder, a symbolic link and a submodule are none.
+    fn of(entry: &TreeEntry) -> Option<Self> {
+        (entry.kind == EntryKind::File).then(|| Self {
+            path: entry.path.clone(),
+            version: entry.object.clone(),
+        })
+    }
+}
+
 /// The file that has the first of these names in `commit`, if one has.
 pub(super) fn version_in(
     top_level: &Path,
     commit: &Sha,
     names: &[&RepoPath],
 ) -> Result<Option<FileVersion>, GitError> {
-    let entries = Read::TreeEntries {
-        commit,
-        paths: names,
-    };
-    let files = ask(top_level, entries, parse::tree_files)?;
+    let entries = entries(top_level, commit, names)?;
     Ok(names.iter().find_map(|name| {
-        // git also lists what is in a folder if the name ends with a slash.
-        let (path, version) = files.iter().find(|(path, _)| path == *name)?;
-        Some(FileVersion {
-            path: path.clone(),
-            version: version.clone(),
-        })
+        let mut named = entries.iter().filter(|entry| entry.path == **name);
+        named.find_map(FileVersion::of)
     }))
+}
+
+/// git also lists what is in a folder if the name ends with a slash.
+fn entries(
+    top_level: &Path,
+    commit: &Sha,
+    names: &[&RepoPath],
+) -> Result<Vec<TreeEntry>, GitError> {
+    let paths = names;
+    let entries = Read::TreeEntries { commit, paths };
+    ask(top_level, entries, parse::tree_entries)
 }
 
 /// The end of an enormous file is cut. No function is looked for in one that long.

@@ -20,7 +20,7 @@ use crate::{
 
 /// In a larger file no functions are looked for. This much takes about 4 s in TypeScript, the
 /// slowest language, and 1 s in Rust. It is 10,000 lines or more.
-const MAX_BYTES: usize = 512 * 1024;
+pub(crate) const MAX_BYTES: usize = 512 * 1024;
 
 type Scopes<const N: usize> = LazyLock<[Scope; N]>;
 

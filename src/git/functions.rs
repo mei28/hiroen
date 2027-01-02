@@ -3,18 +3,19 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
-    thread,
 };
 
 use super::{
     GitError, Repository, ask,
     command::Read,
     file_version::{FileVersion, content, version_in},
-    function_log, joined, lock, parse,
+    function_diff::both,
+    function_log, lock, parse,
+    refs::Refs,
 };
 use crate::{
     functions::{self, Outline},
-    model::{Function, FunctionDetail, RepoPath, SeenFunction},
+    model::{Function, FunctionDetail, RepoPath, SeenFunction, Sha},
 };
 
 /// Empty until one thread has searched the file. The others wait for it.
@@ -92,43 +93,55 @@ pub(super) fn history(
             path: committed_as.clone(),
             version: seen.version.clone(),
         };
-        follow(repository, &seen.function, &old, &file)?.ok_or_else(gone)?
+        let (old, new) = both(
+            || Searched::read(repository, &old),
+            || Searched::read(repository, &file),
+        );
+        follow(&seen.function, &old?, &new?).ok_or_else(gone)?
     };
+    detail(repository, &refs, tip, file, function)
+}
+
+/// `function` is that of `file` in the commit `tip`.
+pub(super) fn detail(
+    repository: &Repository,
+    refs: &Refs,
+    tip: &Sha,
+    file: FileVersion,
+    function: Function,
+) -> Result<FunctionDetail, GitError> {
     Ok(FunctionDetail {
-        commits: function_log::read(repository, &refs, tip, &file, &function)?,
+        commits: function_log::read(repository, refs, tip, &file, &function)?,
         tip: tip.clone(),
         path: file.path,
         function,
     })
 }
 
-/// What a function of the `old` version is in the `new` one. None when it is gone.
-fn follow(
-    repository: &Repository,
-    function: &Function,
-    old: &FileVersion,
-    new: &FileVersion,
-) -> Result<Option<Function>, GitError> {
-    let read = |file: &FileVersion| {
+/// A version of a file that was read, with its functions.
+pub(super) struct Searched {
+    pub(super) content: Vec<u8>,
+    pub(super) outline: Arc<Outline>,
+}
+
+impl Searched {
+    pub(super) fn read(repository: &Repository, file: &FileVersion) -> Result<Self, GitError> {
         let content = content(repository.top_level(), &file.version)?;
         let outline = repository.functions.of(file, || Ok(&content))?;
-        Ok((content, outline))
-    };
-    let (old, new) = thread::scope(|scope| {
-        let old = scope.spawn(|| read(old));
-        let new = read(new);
-        (joined(old), new)
-    });
-    let ((old, old_outline), (new, new_outline)) = (old?, new?);
-    let old = functions::Version {
-        content: &old,
-        functions: &old_outline.functions,
-    };
-    let new = functions::Version {
-        content: &new,
-        functions: &new_outline.functions,
-    };
-    Ok(functions::follow(function, old, new).cloned())
+        Ok(Self { content, outline })
+    }
+
+    fn version(&self) -> functions::Version<'_> {
+        functions::Version {
+            content: &self.content,
+            functions: &self.outline.functions,
+        }
+    }
+}
+
+/// What a function of the `old` version is in the `new` one. None when it is gone.
+pub(super) fn follow(function: &Function, old: &Searched, new: &Searched) -> Option<Function> {
+    functions::follow(function, old.version(), new.version()).cloned()
 }
 
 #[cfg(test)]

@@ -408,15 +408,20 @@ impl Read<'_> {
 }
 
 fn log(tip: &str, without: Option<&Sha>, limit: Option<usize>) -> Vec<OsString> {
-    let limit = limit.map(|limit| format!("--max-count={limit}"));
     let without = without.map(|commit| format!("^{}", commit.as_str()));
     words(["log", "-z", "--no-color", COMMIT_FORMAT])
         .into_iter()
-        .chain(limit.map(OsString::from))
+        .chain(at_most(limit))
         .chain(words(["--end-of-options", tip]))
         .chain(without.map(OsString::from))
         .chain(words(["--"]))
         .collect()
+}
+
+/// The option for so many commits, or none.
+fn at_most(limit: Option<usize>) -> Vec<OsString> {
+    let limit = limit.map(|limit| format!("--max-count={limit}"));
+    limit.into_iter().map(OsString::from).collect()
 }
 
 fn diff<const N: usize>(
