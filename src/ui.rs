@@ -78,9 +78,8 @@ pub fn cursor(area: Rect, view: &View) -> Option<Position> {
         return None;
     }
     let spans = typed(text, line.width);
-    let width: usize = spans.iter().map(|span| text::width(span.text())).sum();
     let last = line.right() - 1;
-    let end = usize::from(line.x) + width;
+    let end = usize::from(line.x) + columns(&spans);
     Some(Position::new(
         u16::try_from(end).map_or(last, |end| end.min(last)),
         line.y,
@@ -113,6 +112,10 @@ fn first_line(area: Rect) -> [Rect; 2] {
         ..area
     };
     [line, rest]
+}
+
+fn columns(spans: &[Span]) -> usize {
+    spans.iter().map(|span| text::width(span.text())).sum()
 }
 
 struct Canvas<'a> {
@@ -174,7 +177,7 @@ impl Canvas<'_> {
 
     /// `right` keeps its place at the edge. `left` gets what remains, two columns apart.
     fn put_both(&mut self, area: Rect, left: &[Span], right: &[Span], tint: Option<Tint>) {
-        let wanted: usize = right.iter().map(|span| text::width(span.text())).sum();
+        let wanted = columns(right);
         let right_width = u16::try_from(wanted).map_or(area.width, |wanted| wanted.min(area.width));
         let gap = if right_width == 0 { 0 } else { 2 };
         let left_area = Rect {
