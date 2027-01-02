@@ -604,10 +604,13 @@ pub fn function(path: &RepoPath, detail: &FunctionDetail, now: Timestamp) -> Pag
 /// untracked and also deleted in the index comes second as untracked.
 fn change_of<'a>(path: &RepoPath, changes: &'a [ChangedFile]) -> Option<&'a ChangedFile> {
     let now = changes.iter().rfind(|file| file.path == *path);
-    now.or_else(|| {
-        let mut changes = changes.iter();
-        changes.rfind(|file| file.old_path.as_ref() == Some(path))
-    })
+    now.or_else(|| renamed_from(path, changes))
+}
+
+/// The change that gave the file with this name another one.
+pub fn renamed_from<'a>(path: &RepoPath, changes: &'a [ChangedFile]) -> Option<&'a ChangedFile> {
+    let mut changes = changes.iter();
+    changes.rfind(|file| file.old_path.as_ref() == Some(path))
 }
 
 /// The commits of one file. Each opens what it did to the file, under the name the file had then.
