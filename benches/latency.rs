@@ -166,7 +166,7 @@ fn functions(directory: &Path, text: &str, function: &str) {
         to_functions.push(terminal.wait_for("  FUNCTIONS ") - pressed);
 
         terminal.press(&format!("/{function}"));
-        terminal.wait_for(&format!("/{function}▏"));
+        terminal.wait_for(&format!("Search {function}█"));
         terminal.settle(Duration::from_millis(50));
         // The name can also be in the change of the file and in its commits, which come first.
         for _ in 0..2 {
@@ -284,7 +284,8 @@ fn open_first_change(directory: &Path, commit: &str, file: &str, marker: &str) -
     }
     terminal.wait_until("the row of the file", |screen| {
         let selected = screen.lines().find(|line| line.contains('▎'));
-        !screen.contains(&format!("/{file}▏")) && selected.is_some_and(|line| line.contains(file))
+        !screen.contains(&format!("Search {file}█"))
+            && selected.is_some_and(|line| line.contains(file))
     });
     terminal.press(key::RIGHT);
     terminal.wait_for("@@");

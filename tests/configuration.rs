@@ -231,12 +231,12 @@ fn the_search_opens_with_its_own_key_and_with_no_other() {
     terminal.press("y");
     terminal.wait_for("Copied a.txt");
     terminal.press(CONTROL_F);
-    terminal.wait_for("  /▏");
+    terminal.wait_for("Search █");
     // The second key is a letter, and letters are text now. The first one does nothing here.
     terminal.press("f");
     terminal.press(CONTROL_F);
     terminal.press("\x7fb.t");
-    terminal.wait_for("  /b.t▏");
+    terminal.wait_for("Search b.t█");
     wait_for_selected(&mut terminal, "b.txt");
 }
 
@@ -249,7 +249,7 @@ fn without_a_key_the_search_does_not_open() {
             "search = ['y']",
             "→ open   y search   ? keys   Esc",
             "y",
-            "  /▏",
+            "Search █",
         ),
     ] {
         let settings = Settings::new(format!("[keys]\n{settings}\n"));
@@ -280,13 +280,13 @@ fn the_history_opens_with_its_own_key_and_with_no_other() {
     terminal.press(key::LEFT);
 
     terminal.press("/f");
-    terminal.wait_for("  /f▏");
+    terminal.wait_for("Search f█");
     terminal.press("\x7fb.t");
     wait_for_selected(&mut terminal, "b.txt");
     terminal.press(CONTROL_F);
     terminal.wait_for("This file has no commit yet");
     terminal.press(key::LEFT);
-    terminal.wait_for("  /b.t▏");
+    terminal.wait_for("Search b.t█");
 }
 
 #[test]
@@ -320,13 +320,13 @@ back_or_close = ["ctrl+k"]
         terminal.press("/l");
         terminal
             .wait_for("type to narrow   ↑↓ select   Ctrl-F open   Tab next section   Esc clear");
-        terminal.wait_for("  /l▏");
+        terminal.wait_for("Search l█");
         terminal.press("\x7fc.txt");
         wait_for_selected(&mut terminal, "c.txt");
         terminal.press(CONTROL_F);
         terminal.wait_for("This file has no commit yet");
         terminal.press(key::LEFT);
-        terminal.wait_for("  /c.txt▏");
+        terminal.wait_for("Search c.txt█");
         terminal.press(clear);
         terminal.wait_for("CHANGES 3");
     }
