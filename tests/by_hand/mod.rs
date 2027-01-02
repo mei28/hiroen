@@ -288,6 +288,27 @@ pub fn function_detail() -> FunctionDetail {
     }
 }
 
+/// A file with the same name on disk and in the last commit.
+pub fn file_name(path: &str) -> FileName {
+    FileName {
+        path: RepoPath::new(path),
+        committed_as: RepoPath::new(path),
+    }
+}
+
+/// The page of the function of [`function_detail`].
+pub fn to_the_function() -> Destination {
+    let detail = function_detail();
+    Destination::Function {
+        file: file_name(".config/rex/float.lua"),
+        seen: SeenFunction {
+            version: sha("f10a7"),
+            function: detail.function.clone(),
+        },
+        detail,
+    }
+}
+
 pub fn patch() -> Patch {
     let mut removed = line(LineKind::Removed, 10, 10, "    let width = 80;");
     removed.emphasis.push(16..18);
@@ -367,6 +388,8 @@ pub struct World {
     pub functions: Result<Vec<SeenFunction>, GitError>,
     /// What every function has become, and its commits.
     pub function: Result<FunctionDetail, GitError>,
+    /// Where every file and every line leads that git has to look for.
+    pub destination: Result<Destination, GitError>,
     /// The changes of every worktree but the current one.
     pub elsewhere: Vec<ChangedFile>,
     /// Of every worktree.
@@ -390,6 +413,7 @@ impl World {
             file_history: file_history(),
             functions: Ok(vec![]),
             function: Ok(function_detail()),
+            destination: Ok(to_the_function()),
             elsewhere: vec![file("src/tea.rs", ChangeKind::Modified, 1, 0)],
             lineage: lineage(),
             patch: patch(),
@@ -485,6 +509,7 @@ impl World {
                 DiffRange::Between { .. } => self.patch_between.clone(),
                 _ => self.patch.clone(),
             }),
+            Query::HistoryOf(_) => Answer::HistoryOf(self.destination.clone()?),
         })
     }
 }

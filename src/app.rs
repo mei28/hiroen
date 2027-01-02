@@ -897,6 +897,7 @@ impl Page {
             | Query::Function { .. }
             | Query::Branch(_)
             | Query::Worktree(_) => true,
+            Query::HistoryOf(_) => unreachable!("it leads to a page and is none"),
             Query::Commit(_) => false,
             Query::Diff(target) => match target.range {
                 DiffRange::Uncommitted { .. } | DiffRange::Untracked { .. } => true,

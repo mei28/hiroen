@@ -11,10 +11,14 @@ mod function_diff;
 mod function_log;
 mod functions;
 mod history;
+mod history_of;
 mod overview;
 mod parse;
 mod past;
+mod present_file;
 mod refs;
+mod revision;
+mod seen_line;
 mod untracked;
 mod worktrees;
 
@@ -134,6 +138,7 @@ impl Repository {
             Query::Branch(name) => history::branch(self, name).map(Answer::Branch),
             Query::Worktree(path) => worktrees::detail(self, path).map(Answer::Worktree),
             Query::Diff(target) => diff::read(self, target).map(Answer::Diff),
+            Query::HistoryOf(origin) => history_of::find(self, origin).map(Answer::HistoryOf),
         }
     }
 
