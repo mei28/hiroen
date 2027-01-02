@@ -55,7 +55,8 @@ support OSC 52, such as macOS Terminal, ignores the request, and hiroen cannot t
 
 ### Finding something
 
-`/` opens a line above the rows, and each letter you type narrows them. Upper and lower case count as the
+`/` opens a search in the header, and the rule below it takes the color of the selection bar. Each letter you
+type narrows the rows, and the right edge of the header says how many match. Upper and lower case count as the
 same. Of several words, all have to match.
 
 On the first screen `/` looks through more than the page shows:
@@ -277,7 +278,7 @@ dim = "bright_black"                # counts, folders, ages, the hints at the bo
 heading = "yellow"                  # CHANGES, COMMITS and the other headings
 hunk = "cyan"                       # the line above each hunk of a diff
 frame = "bright_black"              # the two rules, and the brackets around a branch or tag
-selection_bar = "red"               # the bar beside the selected row
+selection_bar = "red"               # the bar beside the selected row, and in a search the cursor and the upper rule
 line_number = "bright_black"
 added = "green"                     # added files and lines, and commits ahead
 removed = "red"                     # deleted files and removed lines
@@ -405,6 +406,8 @@ The film at the top was recorded in a theme with few colors. This is the first s
 - The base branch is the default branch of `origin`, or else `main`, or else `master`. git does not
   record which branch another one was started from.
 - Long lines are cut at the right edge, those of a commit message included.
+- The header of a search keeps 20 columns free for your text, so a long path loses its start there. The number of
+  matches goes when your text reaches it.
 - `/` finds no deleted file by its name, and it does not look into files or diffs.
 - The history of a file ends where the file began as a copy of another one. It leaves out a merge that brings a
   new name from another branch and changes the file as well. git older than 2.56 also leaves out edits that

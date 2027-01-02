@@ -274,8 +274,31 @@ the worktree, and git fails instead. This has two costs:
 - During a search hiroen asks the terminal to mark pasted text (bracketed paste). A line break in it would
   otherwise be `Enter` and open a row. hiroen turns this off again when the search ends, so a paste elsewhere is
   what it was before.
-- The hidden cursor stands at the end of the text, for terminals that show there what an input method is still
-  composing. The place of the cursor is tested. It was not tried with an input method.
+- The hidden cursor stands at the end of the text, in the cell of the cursor that hiroen draws, for terminals that
+  show there what an input method is still composing. The place of the cursor is tested. It was not tried with an
+  input method.
+
+### Where the search is
+
+- The search is in the header, behind the name of the page. At first it had a line of its own above the rows, a
+  dim slash and a thin mark. That was hard to notice, and nothing said what can be typed. A box was as clear as the
+  header, but takes lines from the list.
+- So the list has as many lines as without a search, and no row moves when the search opens or when `Esc` ends one in
+  which nothing was typed.
+- The header leaves out its notes meanwhile, such as the branch on the first screen or the age of a commit. They say
+  nothing about the search, and the text needs the room.
+- The number counts the rows that match, and neither headings nor `all 60 commits ›`. It waits for every answer of
+  git. On the page of a file these are the commits and the functions. With the commits alone the number would be too
+  small for a moment.
+- 20 columns are kept free for the text from the start. In a narrow terminal the name of the page loses its start for
+  them, and then the word `Search` goes. If the name gave way only to the letters, the text would move while a person
+  types.
+- The hint shows where it fits whole. The number shows wherever it fits beside the typed text, also in the columns
+  that are kept free, and goes when the text reaches it. Nothing else moves then. If it went before the name is cut,
+  a page with a path of 35 columns would have no number in a terminal of 80, beside 18 free columns.
+- Less than 10 columns of a name are not shown, because `….lua` says nothing.
+- A terminal of one or two lines has no header. The search takes the first line there, and it is the only place where
+  the list loses one.
 
 ## The history of a file
 
