@@ -8,7 +8,7 @@ use ratatui::{
 };
 
 use crate::{
-    app::{Footer, View},
+    app::{Footer, Typed, View},
     rows::{Row, Span},
     text,
     theme::{Role, Theme, Tint},
@@ -21,6 +21,13 @@ const MARGIN: u16 = 2;
 const HEIGHT_FOR_RULES: u16 = 8;
 const HEIGHT_FOR_HEADER: u16 = 3;
 
+/// So many columns are kept free for the text of a search, if the terminal has them.
+const ROOM_FOR_TEXT: usize = 20;
+
+/// The name of a page, with the gap behind it, is cut to no less than this. A shorter end of a path
+/// says nothing.
+const SHORTEST_NAME: usize = 13;
+
 struct Areas {
     header: Rect,
     rules: [Rect; 2],
@@ -28,91 +35,106 @@ struct Areas {
     footer: Rect,
 }
 
-fn areas(area: Rect) -> Areas {
+/// A search is in the header. Where the terminal is too low for one, it takes the first line of the
+/// body, because a person has to see what they type.
+fn areas(area: Rect, is_searching: bool) -> Areas {
     let line = u16::from(area.height >= HEIGHT_FOR_HEADER);
     let rule = u16::from(area.height >= HEIGHT_FOR_RULES);
+    let header = if is_searching {
+        area.height.min(1)
+    } else {
+        line
+    };
     let frame = line + rule;
     let at = |y, height| Rect { y, height, ..area };
     Areas {
-        header: at(area.y, line),
+        header: at(area.y, header),
         rules: [at(area.y + line, rule), at(area.bottom() - frame, rule)],
-        body: at(area.y + frame, area.height - 2 * frame),
+        body: at(area.y + header + rule, area.height - header - rule - frame),
         footer: at(area.bottom() - line, line),
     }
 }
 
-/// The part of the screen that holds the rows.
+/// The part of the screen that holds the rows while there is no search. It starts in the first line of
+/// the screen only if there is no header.
 pub fn body(area: Rect) -> Rect {
-    areas(area).body
+    areas(area, false).body
 }
 
 pub fn draw(buffer: &mut Buffer, view: &View, theme: &Theme) {
-    let areas = areas(buffer.area);
+    let areas = areas(buffer.area, view.search.is_some());
     let mut canvas = Canvas { buffer, theme };
-    canvas.header(areas.header, view);
-    for rule in areas.rules {
-        canvas.rule(rule);
+    let [upper, lower] = areas.rules;
+    if let Some(typed) = &view.search {
+        canvas.search(areas.header, view, typed);
+        canvas.rule(upper, Role::Bar);
+    } else {
+        canvas.header(areas.header, view);
+        canvas.rule(upper, Role::Frame);
     }
-    let mut body = areas.body;
-    if let Some(text) = view.search {
-        let [line, rest] = first_line(body);
-        let line = within_margins(line);
-        let mark = Span::new(Role::Bar, "▏");
-        let spans = [typed(text, line.width).as_slice(), &[mark]].concat();
-        canvas.put(line, &spans, None);
-        body = rest;
-    }
+    canvas.rule(lower, Role::Frame);
     let rows = view.rows.iter().enumerate().skip(view.top);
-    for (line, (index, row)) in body.rows().zip(rows) {
+    for (line, (index, row)) in areas.body.rows().zip(rows) {
         canvas.row(line, row, view.selected == Some(index));
     }
-    canvas.footer(areas.footer, view, body.height);
+    canvas.footer(areas.footer, view, areas.body.height);
 }
 
 /// Where the text of a search ends. A terminal shows there what an input method is composing.
 pub fn cursor(area: Rect, view: &View) -> Option<Position> {
-    let text = view.search?;
-    let [line, _] = first_line(body(area));
-    let line = within_margins(line);
+    let typed = view.search.as_ref()?;
+    let line = within_margins(areas(area, true).header);
     if line.is_empty() {
         return None;
     }
-    let spans = typed(text, line.width);
-    let width: usize = spans.iter().map(|span| text::width(span.text())).sum();
-    let last = line.right() - 1;
-    let end = usize::from(line.x) + width;
-    Some(Position::new(
-        u16::try_from(end).map_or(last, |end| end.min(last)),
-        line.y,
-    ))
+    let before = columns(&up_to_cursor(view, typed.text, line.width));
+    Some(Position::new(line.x + before as u16, line.y))
 }
 
-/// The slash and what is typed after it, in all but the last of `width` columns. Of a longer text
-/// the end shows, where a person types.
-fn typed(text: &str, width: u16) -> [Span; 2] {
-    let room = usize::from(width).saturating_sub(2);
-    let text = text::clean(text);
-    let (dots, end) = if text::width(&text) > room {
-        ("…", text::suffix(&text, room.saturating_sub(1)))
+/// What the header says during a search, up to the cursor: the name of the page, the word and the typed
+/// text. Together with the cursor it takes at most `width` columns. In a narrow terminal the name makes
+/// room for the text, and then the word does.
+fn up_to_cursor(view: &View, text: &str, width: u16) -> Vec<Span> {
+    let room = usize::from(width).saturating_sub(1);
+    let word = Span::new(Role::Heading, "Search ");
+    let mut spans = vec![];
+    if let Some(spare) = room.checked_sub(text::width(word.text()) + ROOM_FOR_TEXT) {
+        spans = page_name(view, spare);
+        spans.push(word);
+    }
+    let room = room - columns(&spans);
+    spans.extend(end_of(Span::new(Role::Strong, text), room));
+    spans
+}
+
+/// The name of the page with a gap behind it, as far as `room` allows.
+fn page_name(view: &View, room: usize) -> Vec<Span> {
+    let name = if view.nested {
+        let title = view.header.first().map_or("", Span::text);
+        Span::new(Role::Dim, format!("{} › {title}   ", view.repository))
     } else {
-        ("", text.as_str())
+        Span::new(Role::Strong, format!("{}   ", view.repository))
     };
-    [
-        Span::new(Role::Dim, format!("/{dots}")),
-        Span::new(Role::Plain, end),
-    ]
+    if room < SHORTEST_NAME.min(text::width(name.text())) {
+        return vec![];
+    }
+    end_of(name, room)
 }
 
-/// The first line of `area` and what is below it. Without a line both are empty.
-fn first_line(area: Rect) -> [Rect; 2] {
-    let height = area.height.min(1);
-    let line = Rect { height, ..area };
-    let rest = Rect {
-        y: area.y + height,
-        height: area.height - height,
-        ..area
+/// The whole span if it fits into `room` columns, or else "…" and its end.
+fn end_of(span: Span, room: usize) -> Vec<Span> {
+    if text::width(span.text()) <= room {
+        return vec![span];
+    }
+    let Some(room) = room.checked_sub(1) else {
+        return vec![];
     };
-    [line, rest]
+    let end = text::suffix(span.text(), room);
+    vec![Span::new(Role::Dim, "…"), Span::new(span.role, end)]
+}
+
+fn columns(spans: &[Span]) -> usize {
+    spans.iter().map(|span| text::width(span.text())).sum()
 }
 
 struct Canvas<'a> {
@@ -134,8 +156,32 @@ impl Canvas<'_> {
         self.put(within_margins(area), &spans, None);
     }
 
-    fn rule(&mut self, area: Rect) {
-        let line = Span::new(Role::Frame, "─".repeat(usize::from(area.width)));
+    /// The hint and the number of matches show only where they fit beside the rest.
+    fn search(&mut self, area: Rect, view: &View, typed: &Typed) {
+        let area = within_margins(area);
+        let mut left = up_to_cursor(view, typed.text, area.width);
+        left.push(Span::new(Role::Bar, "█"));
+        let room = usize::from(area.width).saturating_sub(columns(&left));
+        let hint = if view.nested {
+            " type to search this page"
+        } else {
+            " type a file, commit, branch or worktree"
+        };
+        if typed.text.is_empty() && text::width(hint) <= room {
+            left.push(Span::new(Role::Dim, hint));
+        }
+        let matches = typed.matches.map(|matches| match matches {
+            1 => "1 match".to_owned(),
+            _ => format!("{matches} matches"),
+        });
+        // Two more columns keep it apart from the cursor.
+        let matches = matches.filter(|matches| text::width(matches) + 2 <= room);
+        let right = matches.map(|matches| Span::new(Role::Dim, matches));
+        self.put_both(area, &left, right.as_slice(), None);
+    }
+
+    fn rule(&mut self, area: Rect, role: Role) {
+        let line = Span::new(role, "─".repeat(usize::from(area.width)));
         self.put(area, &[line], None);
     }
 
@@ -174,7 +220,7 @@ impl Canvas<'_> {
 
     /// `right` keeps its place at the edge. `left` gets what remains, two columns apart.
     fn put_both(&mut self, area: Rect, left: &[Span], right: &[Span], tint: Option<Tint>) {
-        let wanted: usize = right.iter().map(|span| text::width(span.text())).sum();
+        let wanted = columns(right);
         let right_width = u16::try_from(wanted).map_or(area.width, |wanted| wanted.min(area.width));
         let gap = if right_width == 0 { 0 } else { 2 };
         let left_area = Rect {

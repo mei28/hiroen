@@ -525,15 +525,15 @@ fn every_key_on_every_page_leaves_the_repository_as_it_was() {
     terminal.press(key::LEFT);
     terminal.wait_for("FUNCTIONS 2");
     terminal.press(key::LEFT);
-    terminal.wait_for("/lib.rs▏");
+    terminal.wait_for("Search lib.rs█");
     terminal.press(&"\x7f".repeat(6));
     terminal.press("部屋");
-    terminal.wait_for("/部屋▏");
+    terminal.wait_for("Search 部屋█");
     terminal.wait_for("FILES 1");
     terminal.press(key::RIGHT);
     terminal.wait_for("This file has no commit yet");
     terminal.press(key::LEFT);
-    terminal.wait_for("/部屋▏");
+    terminal.wait_for("Search 部屋█");
 
     // Past at least one refresh that nobody asked for, which reads for the search too.
     terminal.settle(Duration::from_millis(5500));
@@ -743,7 +743,7 @@ fn a_search_asks_git_once_and_its_letters_ask_nothing() {
     for key in KEYS_THAT_ARE_NO_TEXT {
         terminal.press(key);
     }
-    terminal.wait_for("/lib.rs▏");
+    terminal.wait_for("Search lib.rs█");
     terminal.settle(Duration::from_millis(300));
     assert_eq!(started_since(before), [] as [String; 0]);
 
@@ -751,7 +751,7 @@ fn a_search_asks_git_once_and_its_letters_ask_nothing() {
     terminal.wait_for("COMMITS 60");
     terminal.wait_for("FUNCTIONS 2");
     terminal.press(key::LEFT);
-    terminal.wait_for("/lib.rs▏");
+    terminal.wait_for("Search lib.rs█");
     terminal.press(key::ESCAPE);
     terminal.wait_for("WORKTREES");
     terminal.settle(Duration::from_millis(100));
@@ -860,7 +860,7 @@ fn japanese_files_and_commits_are_found_and_stay_in_line() {
     let mut terminal = fixture.open();
     let edge = terminal.last_filled_column("feat: step 60");
     terminal.press("/障子");
-    terminal.wait_for("  /障子▏");
+    terminal.wait_for("Search 障子█");
     terminal.wait_for("FILES 1");
     assert!(terminal.selected().ends_with("縁側/障子.txt"));
     terminal.press("\x7f\x7f広縁　FEAT");

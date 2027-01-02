@@ -366,12 +366,12 @@ fn letters_are_text_while_a_person_types_and_other_keys_do_their_work() {
     let mut terminal = Terminal::start(false);
     terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
     terminal.send(b"/");
-    terminal.wait_until("the line for the text", |t| t.text().contains("  /▏"));
+    terminal.wait_until("the search", |t| t.text().contains("Search █"));
     terminal.send(b"jqg?/ y");
-    terminal.wait_until("the text", |t| t.text().contains("  /jqg?/ y▏"));
+    terminal.wait_until("the text", |t| t.text().contains("Search jqg?/ y█"));
     terminal.wait_until("no match", |t| t.text().contains("Nothing matches"));
     terminal.send(&b"\x7f".repeat(9));
-    terminal.wait_until("the empty line", |t| t.text().contains("  /▏"));
+    terminal.wait_until("the empty search", |t| t.text().contains("Search █"));
     terminal.send(b"rex");
     terminal.wait_until("the matches", |t| t.text().contains("FILES 6"));
     terminal.send(b"\x1b[B");
@@ -384,7 +384,7 @@ fn letters_are_text_while_a_person_types_and_other_keys_do_their_work() {
     terminal.wait_until("its page", |t| t.text().contains("› COMMIT  c710ad5"));
     terminal.send(b"\x1b[D");
     terminal.wait_until("the search again", |t| {
-        t.text().contains("  /rex▏") && t.selected().contains("c710ad5")
+        t.text().contains("Search rex█") && t.selected().contains("c710ad5")
     });
     terminal.send(b"\x1b");
     terminal.wait_until("the overview again", |t| {
@@ -400,12 +400,12 @@ fn a_pasted_text_is_text_with_its_line_breaks_and_tabs() {
     let mut terminal = Terminal::start(false);
     terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
     terminal.send(b"/");
-    terminal.wait_until("the line for the text", |t| t.text().contains("  /▏"));
+    terminal.wait_until("the search", |t| t.text().contains("Search █"));
     terminal.send(b"\x1b[200~rex\r\nfl");
     // The rest comes with another read.
-    terminal.wait_until("the start", |t| t.text().contains("  /rex  fl▏"));
+    terminal.wait_until("the start", |t| t.text().contains("Search rex  fl█"));
     terminal.send(b"oat\tlua\r\x1b[201~");
-    terminal.wait_until("the end", |t| t.text().contains("  /rex  float lua ▏"));
+    terminal.wait_until("the end", |t| t.text().contains("Search rex  float lua █"));
     terminal.wait_until("the match", |t| t.text().contains("FILES 1"));
     assert_eq!(
         terminal.asked.load(Ordering::Relaxed),
@@ -426,7 +426,7 @@ fn a_paste_that_never_ends_leaves_escape_and_the_keys_after_it() {
     let mut terminal = Terminal::start(false);
     terminal.wait_until("the overview", |t| t.text().contains("CHANGES 6"));
     terminal.send(b"/\x1b[200~rex\r");
-    terminal.wait_until("the text", |t| t.text().contains("  /rex ▏"));
+    terminal.wait_until("the text", |t| t.text().contains("Search rex █"));
     terminal.send(b"\x1b");
     terminal.wait_until("all rows", |t| t.text().contains("CHANGES 6"));
     // Another search starts without it.
@@ -435,7 +435,7 @@ fn a_paste_that_never_ends_leaves_escape_and_the_keys_after_it() {
     terminal.send(b"\r");
     terminal.wait_until("the file", |t| t.text().contains("COMMITS 3"));
     terminal.send(b"\x1b[D");
-    terminal.wait_until("the search", |t| t.text().contains("  /float.lua▏"));
+    terminal.wait_until("the search", |t| t.text().contains("Search float.lua█"));
     terminal.send(b"\x1b[200~x\x03");
     terminal.end().unwrap();
 }
@@ -474,7 +474,7 @@ fn the_terminal_marks_a_paste_only_while_a_search_is_shown() {
     terminal.wait_until("all rows", |t| t.text().contains("CHANGES 6"));
     assert!(!marks(&terminal), "after the search");
     terminal.send(b"/");
-    terminal.wait_until("another search", |t| t.text().contains("  /▏"));
+    terminal.wait_until("another search", |t| t.text().contains("Search █"));
     assert!(marks(&terminal));
     terminal.send(b"\x03");
     terminal.end().unwrap();
@@ -492,18 +492,18 @@ fn the_hidden_cursor_stands_where_the_text_of_a_search_ends() {
     // The last text is longer than the line, whose last column within the margin is 97.
     let long = "x".repeat(200);
     for (typed, text, column) in [
-        ("/", "  /▏", 3),
-        ("rex ", "  /rex ▏", 7),
-        ("広縁", "  /rex 広縁▏", 11),
-        ("\x7f", "  /rex 広▏", 9),
-        (&long, "  /…x", 97),
+        ("/", "  dotfiles   Search █", 20),
+        ("rex ", "  dotfiles   Search rex █", 24),
+        ("広縁", "  dotfiles   Search rex 広縁█", 28),
+        ("\x7f", "  dotfiles   Search rex 広█", 26),
+        (&long, "  dotfiles   Search …x", 97),
     ] {
         terminal.send(typed.as_bytes());
         // The place comes last in a frame, so a read can end between the text and it.
         terminal.wait_until(&format!("the cursor behind {text}"), |t| {
             let screen = t.screen();
             let screen = screen.screen();
-            screen.contents().contains(text) && screen.cursor_position() == (2, column)
+            screen.contents().contains(text) && screen.cursor_position() == (0, column)
         });
         assert!(terminal.screen().screen().hide_cursor());
     }

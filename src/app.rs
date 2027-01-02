@@ -51,7 +51,7 @@ pub enum Action {
     Quit,
     Copy,
     Refresh,
-    /// Opens the line for what to find on the page.
+    /// Lets a person type what to find on the page.
     Search,
     /// Opens the list of keys over the page, or closes it.
     Help,
@@ -97,14 +97,23 @@ pub struct View<'a> {
     pub repository: &'a str,
     /// Opened from another page.
     pub nested: bool,
+    /// What the header says behind the name of the repository. On a nested page its title comes first.
     pub header: &'a [Span],
-    /// What is typed into the search of the page. It takes the first line of the body.
-    pub search: Option<&'a str>,
+    /// The search of the page while it is open. The header then shows it.
+    pub search: Option<Typed<'a>>,
     pub rows: &'a [Row],
     pub selected: Option<usize>,
     /// The first row on the screen.
     pub top: usize,
     pub footer: Footer<'a>,
+}
+
+/// What a person has typed into a search.
+#[derive(Debug)]
+pub struct Typed<'a> {
+    pub text: &'a str,
+    /// How many rows match. None while no word is typed or git has not answered everything yet.
+    pub matches: Option<usize>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -384,7 +393,7 @@ impl App {
         }
     }
 
-    /// Opens the line for the text. A diff has nothing to find.
+    /// Lets a person type into the page that is shown. A diff has nothing to find.
     fn start_search(&mut self, now: Now) -> Vec<Effect> {
         let top = self.top();
         if self.help.is_some() || top.search.is_some() || matches!(top.query, Query::Diff(_)) {
@@ -477,11 +486,16 @@ impl App {
             None => &self.hints.first_page,
         };
         let list = page.shown();
+        let everything = self.everything.as_ref().filter(|_| !nested);
+        let search = page.search.as_ref().map(|search| Typed {
+            text: &search.text,
+            matches: page.count_matches(everything),
+        });
         View {
             repository: &self.repository,
             nested,
             header: &page.header,
-            search: page.search.as_ref().map(|search| search.text.as_str()),
+            search,
             rows: if page.is_early(now) { &[] } else { &list.rows },
             selected: list.index(),
             top: list.top,
@@ -540,7 +554,7 @@ impl App {
     }
 
     fn click(&mut self, y: u16, now: Now) -> Vec<Effect> {
-        // The rows are at the bottom of the body, below the line of a search.
+        // The rows are at the bottom of the body. Without a header a search has the line above them.
         let bottom = usize::from(self.body.bottom());
         let (list, height) = self.list_mut();
         let first = bottom - height;
@@ -714,7 +728,7 @@ struct Page {
     load: Option<LoadId>,
     /// Only on the page of a file.
     functions: Option<Functions>,
-    /// While the line for it is open.
+    /// While it is open.
     search: Option<Search>,
     /// After `H`, until git has said where the history is.
     looking: Option<Looking>,
@@ -801,8 +815,6 @@ struct Search {
     text: String,
     /// What the text leaves of the rows. None while no word is typed: the page then shows them all.
     left: Option<List>,
-    /// How many rows the page scrolled to make room for the line.
-    scrolled: usize,
 }
 
 impl Page {
@@ -849,9 +861,11 @@ impl Page {
         left.unwrap_or(&mut self.list)
     }
 
-    /// How many rows fit into `body`. A search has its first line.
+    /// How many rows fit into `body`. A search is in the header, or in the first line of a body that has
+    /// no header above it.
     fn height(&self, body: Rect) -> usize {
-        usize::from(body.height).saturating_sub(usize::from(self.search.is_some()))
+        let takes_a_line = self.search.is_some() && body.y == 0;
+        usize::from(body.height).saturating_sub(usize::from(takes_a_line))
     }
 
     fn settle(&mut self, body: Rect) {
@@ -899,6 +913,21 @@ impl Page {
         })
     }
 
+    /// How many rows the search leaves. None while no word is typed, or while an answer is missing that
+    /// can bring more.
+    fn count_matches(&self, everything: Option<&Page>) -> Option<usize> {
+        let left = self.search.as_ref()?.left.as_ref()?;
+        let mut pages = iter::once(self).chain(everything);
+        let is_complete = pages.all(|page| page.is_answered() && !page.lacks_functions());
+        is_complete.then(|| left.rows.iter().filter(|row| is_item(row)).count())
+    }
+
+    /// Whether git still has to say which functions the file has.
+    fn lacks_functions(&self) -> bool {
+        let functions = self.functions.as_ref();
+        functions.is_some_and(|functions| matches!(functions.known, rows::Functions::Unknown))
+    }
+
     fn searched(&self) -> &[Row] {
         match &self.state {
             State::File { everything, .. } => everything,
@@ -906,32 +935,35 @@ impl Page {
         }
     }
 
+    /// No row moves, unless the search takes the line of the selected one.
     fn start_search(&mut self, body: Rect) {
-        let top = self.list.top;
+        let before = self.height(body);
         self.search = Some(Search::default());
-        self.settle(body);
-        if let Some(search) = &mut self.search {
-            search.scrolled = self.list.top.saturating_sub(top);
+        if self.height(body) < before {
+            self.settle(body);
         }
     }
 
     /// Shows all rows again. The selected one stays selected if it is among them, or else the one
-    /// from before is selected again.
+    /// from before is selected again. Rows move only to bring the selected one into sight.
     fn clear_search(&mut self, body: Rect) {
+        let during = self.height(body);
         let Some(search) = self.search.take() else {
             return;
         };
+        let height = self.height(body);
+        // A line that the search had in the body is above the rows, so one more shows there.
+        let top = self.list.top.saturating_sub(height - during);
+        self.list.scroll_to(top, height);
+        let Some(selected) = search.left.and_then(|left| left.selected) else {
+            return;
+        };
         let before = self.list.index();
-        let selected = search.left.and_then(|left| left.selected);
-        if let Some(index) = selected.and_then(|id| self.list.same_thing(&id)) {
+        if let Some(index) = self.list.same_thing(&selected) {
             self.list.selected = self.list.rows[index].id().cloned();
         }
-        self.list.top = self.list.top.saturating_sub(search.scrolled);
-        let height = self.height(body);
-        if self.list.index() == before && self.list.is_in_sight(height) {
-            // As in `List::replace_in_place`: functions can have arrived below it meanwhile.
-            self.list.scroll_to(self.list.top, height);
-        } else {
+        // Not always: below a row that stays selected, functions can have arrived meanwhile.
+        if self.list.index() != before || !self.list.is_in_sight(height) {
             self.list.settle(height);
         }
     }

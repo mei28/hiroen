@@ -4,7 +4,7 @@ mod by_hand;
 #[path = "by_hand/session.rs"]
 mod session;
 
-use std::{ops::RangeInclusive, time::Duration};
+use std::{collections::HashMap, ops::RangeInclusive, time::Duration};
 
 use by_hand::*;
 use hiroen::{
@@ -20,9 +20,13 @@ use hiroen::{
         Patch, Query, RepoPath, SeenFunction, Standing, Syntax, SyntaxSpans, Worktree,
         WorktreeState,
     },
-    theme::Tint,
+    theme::{Colors, Palette, Part, Theme, Tint},
+    ui,
 };
-use ratatui::style::Color;
+use ratatui::{
+    buffer::Buffer,
+    style::{Color, Modifier, Style},
+};
 use session::Session;
 
 /// The expected screen. "‖" stands for the space that pushes the rest of its line to the right
@@ -1919,22 +1923,32 @@ fn search(session: &mut Session, text: &str) {
     session.app.type_text(text);
 }
 
-/// Wherever the page is scrolled to. At the bottom, the rows have to move up by a line.
+/// What the header has before the cursor of a search and behind it: the typed text, and the hint or
+/// how many rows match.
+fn typed(session: &mut Session) -> [String; 2] {
+    let header = session.lines().swap_remove(0);
+    let typed = header.split_once("Search ");
+    let typed = typed.and_then(|(_, typed)| typed.split_once('█'));
+    let (text, rest) = typed.unwrap_or_else(|| panic!("no search in {header:?}"));
+    [text.to_owned(), rest.trim().to_owned()]
+}
+
+/// Wherever the page is scrolled to.
 #[test]
-fn slash_puts_a_line_above_the_same_rows_and_escape_takes_it_away_again() {
+fn slash_opens_the_search_in_the_header_and_escape_takes_it_away_again() {
     for (downs, ups) in [(0, 0), (3, 0), (8, 0), (8, 2), (20, 0), (20, 6), (40, 0)] {
         let mut session = Session::open(World::new(), 100, 14);
         session.press_all(vec![Down; downs]);
         session.press_all(vec![Up; ups]);
         let before = session.lines();
-        let selected = session.selected();
 
         session.press(Search);
         let lines = session.lines();
-        assert_eq!(lines[2], "  /▏", "{downs} down, {ups} up");
-        assert_eq!(session.selected(), selected, "{downs} down, {ups} up");
-        let mut rows = before[2..12].windows(9);
-        assert!(rows.any(|rows| rows == &lines[3..12]), "{lines:#?}");
+        assert_eq!(
+            lines[0],
+            "  dotfiles   Search █ type a file, commit, branch or worktree"
+        );
+        assert_eq!(lines[1..13], before[1..13], "{downs} down, {ups} up");
 
         assert_eq!(session.press(Leave), []);
         assert_screen(session.lines(), before);
@@ -1989,14 +2003,13 @@ fn letters_show_at_once_and_the_matches_when_git_has_answered() {
     let overview = session.lines();
     session.hold = true;
     session.press(Search);
-    // The body has 30 rows, and the line takes one.
-    assert_eq!(session.lines()[3..32], overview[2..31]);
+    assert_eq!(session.lines()[2..32], overview[2..32]);
     session.app.type_text("float");
-    let lines = session.lines();
-    assert_eq!(lines[2..5], ["  /float▏", "    Loading…", ""]);
+    assert_eq!(typed(&mut session), ["float", ""]);
+    assert_eq!(session.lines()[2..4], ["    Loading…", ""]);
     session.answer_held();
-    let lines = session.lines();
-    assert_eq!(lines[2..4], ["  /float▏", "  FILES 3"]);
+    assert_eq!(typed(&mut session), ["float", "6 matches"]);
+    assert_eq!(session.lines()[2], "  FILES 3");
     assert!(session.selected().contains("rex-explorer-float.patch"));
 }
 
@@ -2007,18 +2020,22 @@ fn a_search_can_start_before_the_overview_is_there() {
     session.hold = true;
     session.refresh();
     search(&mut session, "float");
-    assert_eq!(session.lines()[2..4], ["  /float▏", ""]);
+    assert_eq!(typed(&mut session), ["float", ""]);
+    assert_eq!(session.lines()[2], "");
     session.elapsed = Duration::from_millis(60);
-    assert_eq!(session.lines()[2..4], ["  /float▏", "    Loading…"]);
+    assert_eq!(typed(&mut session), ["float", ""]);
+    assert_eq!(session.lines()[2], "    Loading…");
     // The files and commits come first, and the overview is still missing.
     session.held.reverse();
     let (load, query) = session.held.remove(0);
     assert_eq!(query, Query::Contents);
     let contents = session.world.answer(&query);
     session.app.receive(load, contents, session.now());
-    assert_eq!(session.lines()[3], "    Loading…");
+    assert_eq!(typed(&mut session), ["float", ""]);
+    assert_eq!(session.lines()[2], "    Loading…");
     session.answer_held();
-    assert_eq!(session.lines()[3], "  FILES 3");
+    assert_eq!(typed(&mut session), ["float", "6 matches"]);
+    assert_eq!(session.lines()[2], "  FILES 3");
     session.press(Leave);
     assert_eq!(session.lines()[2], "  CHANGES 6");
 }
@@ -2029,16 +2046,17 @@ fn a_search_whose_answer_fails_says_why_until_a_refresh_works() {
     session.world.failure = Some(failure());
     search(&mut session, "float");
     let failed = [
-        "  /float▏",
         "    git status: fatal: bad index",
         "    fatal: ␛[31mgiving up",
         "",
     ];
-    assert_eq!(session.lines()[2..6], failed);
+    assert_eq!(session.lines()[2..5], failed);
+    assert_eq!(typed(&mut session), ["float", ""]);
     session.world.failure = None;
     session.refresh();
     let found = session.lines();
-    assert_eq!(found[2..4], ["  /float▏", "  FILES 3"]);
+    assert_eq!(typed(&mut session), ["float", "6 matches"]);
+    assert_eq!(found[2], "  FILES 3");
 
     // Now there are rows to keep, and the footer says it.
     session.press(Down);
@@ -2046,7 +2064,7 @@ fn a_search_whose_answer_fails_says_why_until_a_refresh_works() {
     session.world.failure = Some(failure());
     session.refresh();
     let lines = session.lines();
-    assert_eq!(lines[2..4], found[2..4]);
+    assert_eq!(lines[0..3], found[0..3]);
     assert_eq!(session.selected(), selected);
     assert!(lines[33].starts_with("  git status: fatal: bad index"));
     session.world.failure = None;
@@ -2059,7 +2077,8 @@ fn a_search_that_finds_nothing_says_so() {
     let mut session = Session::open(World::new(), 100, 8);
     search(&mut session, "float zzz");
     let lines = session.lines();
-    assert_eq!(lines[2..5], ["  /float zzz▏", "    Nothing matches", ""]);
+    assert_eq!(typed(&mut session), ["float zzz", "0 matches"]);
+    assert_eq!(lines[2..4], ["    Nothing matches", ""]);
     session.press_all([Open, Copy, Down, NextGroup]);
     assert_eq!(session.lines(), lines, "there is no row to act on");
 }
@@ -2074,7 +2093,7 @@ fn backspace_takes_away_what_looks_like_one_character() {
     session.app.type_text("か\u{3099}x👨‍👩‍👧");
     for text in ["か\u{3099}x", "か\u{3099}", "", ""] {
         session.app.erase();
-        assert_eq!(session.lines()[2], format!("  /{text}▏"));
+        assert_eq!(typed(&mut session)[0], text);
     }
     assert_screen(session.lines(), empty);
 }
@@ -2090,9 +2109,8 @@ fn a_search_lists_what_matches_under_the_headings_that_have_something() {
         screen(
             100,
             "
-  dotfiles  main ↑1   6 files  +306 −31
+  dotfiles   Search float█ ‖ 6 matches
 ───
-  /float▏
   FILES 3
 ▎   .config/nix/pkgs/rex-explorer-float.patch
     .config/rex/float.lua
@@ -2104,17 +2122,18 @@ fn a_search_lists_what_matches_under_the_headings_that_have_something() {
       i12-yazi-float  ~/dotfiles/.bonsai/i12-yazi-float ‖ 3 changes  ↑2  4m
 
 
+
 ───
   type to narrow   ↑↓ select   → open   Tab next section   Esc clear",
         ),
     );
 }
 
-/// The rows below the typed line, each up to its first gap.
+/// The rows of the search, each up to its first gap.
 fn found_by(world: World, text: &str) -> Vec<String> {
     let mut session = Session::open(world, 100, 34);
     search(&mut session, text);
-    let rows = session.lines()[3..32].to_vec();
+    let rows = session.lines()[2..32].to_vec();
     let rows = rows
         .iter()
         .map(|row| row.trim_start_matches(['▎', ' ', '●']))
@@ -2238,7 +2257,8 @@ fn another_text_selects_the_first_row_again() {
     session.press_all([Down; 9]);
     session.app.type_text("x");
     assert_eq!(session.selected(), first);
-    assert_eq!(session.lines()[2..4], ["  /rex▏", "  FILES 6"]);
+    assert_eq!(typed(&mut session), ["rex", "12 matches"]);
+    assert_eq!(session.lines()[2], "  FILES 6");
     session.press_all([Down; 9]);
     session.app.erase();
     assert_eq!(session.selected(), first);
@@ -2264,7 +2284,7 @@ fn left_leads_from_a_result_back_to_the_same_search() {
             let page = session.lines();
             let opened = page[0].starts_with(&format!("  dotfiles › {header}"));
             assert!(opened, "{text}: {}", page[0]);
-            assert!(!page[2].contains('▏') && !session.app.is_typing());
+            assert!(!page[0].contains("Search") && !session.app.is_typing());
             assert_eq!(session.press(back), []);
             assert_screen(session.lines(), before);
             assert!(session.app.is_typing());
@@ -2285,7 +2305,8 @@ fn a_refresh_keeps_the_text_and_the_row_of_a_search() {
     session.world.overview.changes[0].kind = ChangeKind::Deleted;
     session.refresh();
     let lines = session.lines();
-    assert_eq!(lines[2..4], ["  /rex▏", "  FILES 5"]);
+    assert_eq!(typed(&mut session), ["rex", "12 matches"]);
+    assert_eq!(lines[2], "  FILES 5");
     assert_eq!(session.selected(), ".config/rex/float.lua");
     assert!(lines.iter().any(|line| line.contains("the newest of all")));
 }
@@ -2301,7 +2322,7 @@ fn a_refresh_below_an_opened_result_reaches_the_search() {
     session.world.overview.changes.push(new);
     session.refresh();
     session.press(Back);
-    assert_eq!(session.lines()[3], "  FILES 7");
+    assert_eq!(session.lines()[2], "  FILES 7");
     assert_eq!(session.selected(), ".config/nix/pkgs/rex-explorer.nix");
 }
 
@@ -2345,53 +2366,446 @@ fn a_file_that_is_added_or_taken_out_of_the_index_stays_selected() {
     }
 }
 
+/// The header, the rules, a heading and the footer are no rows to click on.
 #[test]
-fn a_click_hits_the_rows_below_the_typed_line() {
+fn a_click_during_a_search_hits_the_row_under_it() {
     let mut session = Session::open(World::new(), 100, 9);
     search(&mut session, "rex");
-    session.press(Click { y: 5 });
+    session.press(Click { y: 4 });
     assert_eq!(session.selected(), ".config/nix/pkgs/rex-explorer.nix");
     let before = session.lines();
-    for nothing in [2, 3, 8] {
+    for nothing in [0, 1, 2, 7, 8] {
         session.press(Click { y: nothing });
         assert_screen(session.lines(), before.clone());
     }
-    session.press(Click { y: 5 });
+    session.press(Click { y: 4 });
     assert!(session.lines()[0].ends_with("› .config/nix/pkgs/rex-explorer.nix"));
 }
 
 #[test]
-fn the_typed_line_stays_while_the_rows_below_it_scroll() {
+fn the_typed_text_stays_while_the_rows_scroll() {
     let mut session = Session::open(World::new(), 100, 9);
     search(&mut session, "rex");
     session.press_all([Down; 8]);
     let lines = session.lines();
-    assert_eq!(lines[2], "  /rex▏");
+    assert_eq!(typed(&mut session), ["rex", "12 matches"]);
     // The ninth row that can be selected, with one more below it.
     let ninth = "▎   ● refactor(rex): let other actions";
     assert!(lines[5].starts_with(ninth), "{lines:#?}");
     session.press(Last);
     let lines = session.lines();
-    assert_eq!(lines[2], "  /rex▏");
+    assert_eq!(typed(&mut session), ["rex", "12 matches"]);
     assert!(lines[6].starts_with("▎     i13-herdrex-trial"));
     assert!(lines[8].ends_with("100%"), "{lines:#?}");
 }
 
-/// 33 columns are left between the slash with the dots and the mark.
+/// The column of the hidden cursor in the first line. It is the one that the cursor of the header fills.
+fn cursor(session: &mut Session) -> u16 {
+    session.draw();
+    let buffer = session.terminal.backend().buffer();
+    let place = ui::cursor(buffer.area, &session.app.view(session.now()));
+    let place = place.expect("a place for the cursor");
+    assert_eq!(buffer[place].symbol(), "█");
+    assert_eq!(place.y, 0);
+    place.x
+}
+
+const LONG_PATH: &str = "crates/garden-core/src/sections/perennials/watering_schedule.rs";
+
+fn open_a_long_path(width: u16) -> Session {
+    let mut world = with_changes(World::new(), vec![]);
+    world.tracked = vec![RepoPath::new(LONG_PATH)];
+    let mut session = Session::open(world, width, 9);
+    search(&mut session, "watering");
+    session.press(Open);
+    session
+}
+
+/// First the hint goes, then the name of the page and then the word. 20 columns stay free for the text,
+/// so that nothing moves while a person types. The number takes what the text has not reached yet.
+#[test]
+fn a_narrow_header_keeps_what_is_typed() {
+    for (width, text, header, column) in [
+        (
+            63,
+            "",
+            "dotfiles   Search █ type a file, commit, branch or worktree",
+            20,
+        ),
+        (62, "", "dotfiles   Search █", 20),
+        (43, "float", "dotfiles   Search float█ ‖ 6 matches", 25),
+        (42, "float", "Search float█ ‖ 6 matches", 14),
+        (40, "", "Search █", 9),
+        (40, "float", "Search float█ ‖ 6 matches", 14),
+        (32, "float", "Search float█ ‖ 6 matches", 14),
+        (31, "float", "float█ ‖ 6 matches", 7),
+        (24, "", "█", 2),
+        (24, "float", "float█ ‖ 6 matches", 7),
+        (21, "float", "float█  6 matches", 7),
+        (20, "float", "float█", 7),
+    ] {
+        let mut session = Session::open(World::new(), width, 9);
+        search(&mut session, text);
+        let expected = screen(width.into(), &format!("\n  {header}"));
+        assert_eq!(session.lines()[0], expected[0], "{width} columns");
+        assert_eq!(cursor(&mut session), column, "{width} columns");
+    }
+}
+
+#[test]
+fn a_long_path_loses_its_start_so_that_there_is_room_to_type() {
+    let cut = "…src/sections/perennials/watering_schedule.rs";
+    for (width, text, header, column) in [
+        (80, "", format!("{cut}   Search █"), 57),
+        (
+            80,
+            "float",
+            format!("{cut}   Search float█ ‖ 2 matches"),
+            62,
+        ),
+        (
+            47,
+            "float",
+            "…schedule.rs   Search float█ ‖ 2 matches".into(),
+            29,
+        ),
+        (
+            45,
+            "float",
+            "…hedule.rs   Search float█ ‖ 2 matches".into(),
+            27,
+        ),
+        (44, "float", "Search float█ ‖ 2 matches".into(), 14),
+        (40, "float", "Search float█ ‖ 2 matches".into(), 14),
+        (24, "float", "float█ ‖ 2 matches".into(), 7),
+    ] {
+        let mut session = open_a_long_path(width);
+        search(&mut session, text);
+        let expected = screen(width.into(), &format!("\n  {header}"));
+        assert_eq!(session.lines()[0], expected[0], "{width} columns");
+        assert_eq!(cursor(&mut session), column, "{width} columns");
+    }
+    // Here the whole path has room, and so has the hint.
+    let mut session = open_a_long_path(120);
+    for (text, behind) in [
+        ("", "█ type to search this page"),
+        ("float", "float█ ‖ 2 matches"),
+    ] {
+        search(&mut session, text);
+        let header = format!("\n  dotfiles › {LONG_PATH}   Search {behind}");
+        assert_eq!(session.lines()[0], screen(120, &header)[0]);
+    }
+}
+
+/// It gives way to the text and to nothing else, and nothing else moves when it goes.
+#[test]
+fn the_number_of_matches_shows_until_the_text_reaches_it() {
+    let path = "src/components/header/search_bar.rs";
+    let mut world = with_changes(World::new(), vec![]);
+    world.repository = "garden";
+    world.tracked = vec![RepoPath::new(path)];
+    let mut session = Session::open(world, 80, 9);
+    search(&mut session, "search_bar");
+    session.press(Open);
+    session.press(Search);
+    let name = format!("  garden › {path}");
+    for (more, header) in [
+        ("sea", "Search sea█         0 matches"),
+        ("\x08\x08\x08float", "Search float█       2 matches"),
+        (" over t", "Search float over t█  1 match"),
+        ("h", "Search float over th█"),
+        ("\x08", "Search float over t█  1 match"),
+    ] {
+        for letter in more.chars() {
+            match letter {
+                '\x08' => session.app.erase(),
+                _ => session.app.type_text(&letter.to_string()),
+            }
+        }
+        assert_eq!(session.lines()[0], format!("{name}   {header}"));
+    }
+}
+
 #[test]
 fn a_text_that_is_too_long_shows_its_end() {
-    let mut session = Session::open(World::new(), 40, 9);
-    let letters = "abcdefghij".repeat(4);
-    search(&mut session, &letters[..34]);
-    assert_eq!(session.lines()[2], format!("  /{}▏", &letters[..34]));
+    let letters = "abcdefghij".repeat(10);
+    let mut session = Session::open(World::new(), 80, 9);
+    // All 57 columns beside the name, and then one letter more.
+    search(&mut session, &letters[..57]);
+    let header = format!("  dotfiles   Search {}█", &letters[..57]);
+    assert_eq!(session.lines()[0], header);
+    assert_eq!(cursor(&mut session), 77);
     session.app.type_text("X");
-    let end = &letters[2..34];
-    assert_eq!(session.lines()[2], format!("  /…{end}X▏"));
+    let header = format!("  dotfiles   Search …{}X█", &letters[2..57]);
+    assert_eq!(session.lines()[0], header);
+    assert_eq!(cursor(&mut session), 77);
 
-    session.press_all([Leave]);
-    search(&mut session, &"広縁の椅子".repeat(8));
-    let end = format!("子{}", "広縁の椅子".repeat(3));
-    assert_eq!(session.lines()[2], format!("  /…{end}▏"));
+    for (width, header) in [
+        (
+            80,
+            "…src/sections/perennials/watering_schedule.rs   Search …bcdefghijabcdefghij█",
+        ),
+        (40, "Search …defghijabcdefghijabcdefghij█"),
+        (24, "…cdefghijabcdefghij█"),
+    ] {
+        let mut session = open_a_long_path(width);
+        search(&mut session, &letters);
+        assert_eq!(session.lines()[0], format!("  {header}"));
+        assert_eq!(cursor(&mut session), width - 3);
+    }
+}
+
+/// A wide character that would be cut in half goes, and leaves a free column.
+#[test]
+fn a_header_with_japanese_names_and_text_is_cut_between_characters() {
+    let mut world = with_changes(World::new(), vec![]);
+    world.repository = "旅館";
+    let path = format!("縁側/{}.lua", "広縁の椅子".repeat(5));
+    world.tracked = vec![RepoPath::new(&path)];
+    let end_of_path = format!("{}.lua", "広縁の椅子".repeat(4));
+    let long = "広縁の椅子".repeat(3);
+    for (width, text, header, column) in [
+        (
+            120,
+            "椅子",
+            format!("旅館 › {path}   Search 椅子█ ‖ 0 matches"),
+            82,
+        ),
+        (
+            81,
+            "椅子",
+            format!("…{end_of_path}   Search 椅子█ ‖ 0 matches"),
+            61,
+        ),
+        (
+            80,
+            "椅子",
+            format!("…{end_of_path}   Search 椅子█ ‖ 0 matches"),
+            61,
+        ),
+        (40, &long, "Search …の椅子広縁の椅子広縁の椅子█".into(), 36),
+        (24, &long, "…縁の椅子広縁の椅子█".into(), 21),
+    ] {
+        let mut session = Session::open(world.clone(), width, 9);
+        search(&mut session, "縁側");
+        session.press(Open);
+        search(&mut session, text);
+        let expected = screen(width.into(), &format!("\n  {header}"));
+        assert_eq!(session.lines()[0], expected[0], "{width} columns");
+        assert_eq!(cursor(&mut session), column, "{width} columns");
+    }
+}
+
+/// Opens the search and ends it, with nothing typed in the end.
+fn assert_that_a_search_moves_no_row(session: &mut Session) {
+    let before = session.lines();
+    let body = ui::body(session.terminal.backend().buffer().area);
+    let rows = usize::from(body.top())..usize::from(body.bottom());
+    session.press(Search);
+    assert_eq!(session.lines()[rows.clone()], before[rows]);
+    session.app.type_text("x");
+    session.app.erase();
+    session.press(Leave);
+    assert_screen(session.lines(), before);
+}
+
+#[test]
+fn a_search_moves_no_row_on_any_page_at_any_height_with_a_header() {
+    let has_a_search = |way: &Way| {
+        let mut session = open_page(*way, 80, 34);
+        session.press(Search);
+        session.app.is_typing()
+    };
+    let pages: Vec<Way> = EVERY_PAGE.into_iter().filter(has_a_search).collect();
+    assert_eq!(pages.len(), 10, "all but seven diffs and the list of keys");
+    for height in [3, 7, 8, 14, 34] {
+        for way in &pages {
+            for scroll in [&[][..], &[Last], &[First, Up, Up, Up, Up, Up, Up]] {
+                let mut session = open_page(*way, 80, height);
+                session.press_all(scroll.iter().copied());
+                assert_that_a_search_moves_no_row(&mut session);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_search_moves_no_row_while_the_selected_one_is_below_the_screen() {
+    let mut world = World::new();
+    world.message = (1..=60).map(|n| format!("line {n}\n")).collect();
+    let mut session = Session::open(world, 100, 14);
+    session.press_all([NextGroup, Open]);
+    session.press_all([Up; 80]);
+    session.press_all([Down; 5]);
+    assert_eq!(session.lines()[2], "    line 4");
+    assert_that_a_search_moves_no_row(&mut session);
+}
+
+/// It is on the last line then, where no key would leave it.
+#[test]
+fn a_search_moves_no_row_after_functions_have_arrived_below_the_selected_one() {
+    let world = with_changes(with_functions(3), vec![]);
+    let mut session = open_without_functions(world, None, 8);
+    session.press(Last);
+    session.answer_held();
+    assert!(session.lines()[5].starts_with('▎'));
+    assert_that_a_search_moves_no_row(&mut session);
+}
+
+/// The search takes the first line there, because a person has to see what they type. The selected row
+/// stays in sight, and none moves when the search ends.
+#[test]
+fn a_terminal_too_low_for_a_header_shows_the_search_in_its_first_line() {
+    let header = "  dotfiles   Search █ type a file, commit, branch or worktree";
+    for (downs, ups) in [(0, 0), (3, 0), (8, 0), (8, 3), (40, 0), (40, 3)] {
+        let mut session = Session::open(World::new(), 80, 2);
+        session.press_all(vec![Down; downs]);
+        session.press_all(vec![Up; ups]);
+        let selected = session.selected();
+        session.press(Search);
+        let lines = session.lines();
+        assert_eq!(lines[0], header);
+        assert!(lines[1].starts_with('▎'), "{downs} down, {ups} up");
+        assert_eq!(session.selected(), selected);
+        assert_eq!(cursor(&mut session), 20);
+        session.press(Leave);
+        assert_eq!(session.lines()[1], lines[1], "{downs} down, {ups} up");
+
+        let mut session = Session::open(World::new(), 80, 1);
+        session.press_all(vec![Down; downs]);
+        let before = session.lines();
+        session.press(Search);
+        assert_eq!(session.lines(), [header]);
+        assert_eq!(cursor(&mut session), 20);
+        session.press(Leave);
+        assert_eq!(session.lines(), before);
+    }
+}
+
+#[test]
+fn a_low_terminal_shows_matches_below_the_typed_text() {
+    let header = screen(80, "\n  dotfiles   Search float█ ‖ 6 matches").remove(0);
+    let header = header.as_str();
+    let first = "▎   .config/nix/pkgs/rex-explorer-float.patch";
+    let footer = "  type to narrow   ↑↓ select   → open   Tab next section   Esc clear   ";
+    let rule = "─".repeat(80);
+    for (height, expected) in [
+        (1, &[header][..]),
+        (2, &[header, first]),
+        (3, &[header, first]),
+        (7, &[header, "  FILES 3", first]),
+        (8, &[header, &rule, "  FILES 3", first]),
+    ] {
+        let mut session = Session::open(World::new(), 80, height);
+        search(&mut session, "float");
+        let lines = session.lines();
+        assert_eq!(lines[..expected.len()], *expected, "{height} lines");
+        if height >= 3 {
+            assert!(lines[usize::from(height) - 1].starts_with(footer));
+        }
+        assert_eq!(cursor(&mut session), 25);
+    }
+}
+
+/// Each line of the screen in turn. A click on a row selects it, or opens it if it is selected.
+#[test]
+fn a_click_during_a_search_never_hits_a_neighbor() {
+    for height in [1, 2, 3, 7, 8, 14] {
+        for y in 0..height {
+            let mut session = Session::open(World::new(), 100, height);
+            search(&mut session, "float");
+            let before = session.lines();
+            let line = before[usize::from(y)].clone();
+            session.press(Click { y });
+            if line.starts_with('▎') {
+                assert!(!session.app.is_typing(), "{height} lines: {line}");
+            } else if line.starts_with("    ") {
+                assert_eq!(session.selected(), line.trim(), "{height} lines");
+            } else {
+                assert_screen(session.lines(), before);
+            }
+        }
+    }
+}
+
+/// The screen in these colors.
+fn drawn(session: &Session, theme: &Theme) -> Buffer {
+    let mut buffer = Buffer::empty(session.terminal.backend().buffer().area);
+    ui::draw(&mut buffer, &session.app.view(session.now()), theme);
+    buffer
+}
+
+/// The last two are a terminal that shows no RGB colors, and one with `NO_COLOR`.
+#[test]
+fn the_cursor_and_the_rule_of_a_search_have_the_color_of_the_selection_bar() {
+    let purple = Color::Rgb(128, 0, 128);
+    let with_bar = |color, shows_rgb| {
+        let bar = Part::named("selection_bar").unwrap();
+        let colors = Colors {
+            always: HashMap::from([(bar, color)]),
+            ..Colors::default()
+        };
+        Theme::with_colors(&Palette::default(), shows_rgb, &colors)
+    };
+    let mut open = Session::open(World::new(), 80, 24);
+    let closed = Session::open(World::new(), 80, 24);
+    search(&mut open, "float");
+    for (theme, color, frame) in [
+        (Session::theme(), Color::Indexed(1), Color::Indexed(8)),
+        (
+            with_bar(Color::Indexed(5), true),
+            Color::Indexed(5),
+            Color::Indexed(8),
+        ),
+        (with_bar(purple, true), purple, Color::Indexed(8)),
+        (
+            with_bar(purple, false),
+            Color::Indexed(1),
+            Color::Indexed(8),
+        ),
+        (Theme::without_colors(), Color::Reset, Color::Reset),
+    ] {
+        let searching = drawn(&open, &theme);
+        assert_eq!(searching[(25, 0)].symbol(), "█");
+        assert_eq!(searching[(25, 0)].fg, color);
+        assert_eq!(searching[(25, 0)].modifier, Modifier::empty());
+        let without = drawn(&closed, &theme);
+        for x in 0..80 {
+            let rule = &searching[(x, 1)];
+            assert_eq!((rule.symbol(), rule.fg), ("─", color));
+            assert_eq!(rule.modifier, Modifier::empty());
+            for frame_line in [&without[(x, 1)], &searching[(x, 22)], &without[(x, 22)]] {
+                assert_eq!((frame_line.symbol(), frame_line.fg), ("─", frame));
+                assert_eq!(frame_line.modifier, Modifier::DIM);
+            }
+        }
+        // The word, which is as bold without colors.
+        assert_eq!(searching[(13, 0)].symbol(), "S");
+        assert_eq!(searching[(13, 0)].modifier, Modifier::BOLD);
+    }
+}
+
+#[test]
+fn the_parts_of_a_search_look_like_what_they_are() {
+    let dim = Some(Color::Indexed(8));
+    let mut session = Session::open(World::new(), 100, 34);
+    session.press(Search);
+    assert_eq!(session.style_at("type a file").fg, dim);
+    session.app.type_text("float");
+    let bold = |style: Style| style.add_modifier.contains(Modifier::BOLD);
+    let word = session.style_at("Search");
+    assert_eq!(word, session.style_at("FILES 3"), "as a heading");
+    assert!(bold(session.style_at("float█")));
+    assert!(bold(session.style_at("dotfiles")));
+    assert_eq!(session.style_at("6 matches").fg, dim);
+
+    // On a page both the repository and the title are dim.
+    session.press(Open);
+    search(&mut session, "x");
+    for name in ["dotfiles › ", ".config/nix"] {
+        let style = session.style_at(name);
+        assert!(style.fg == dim && !bold(style), "{name}");
+    }
 }
 
 #[test]
@@ -2436,6 +2850,10 @@ fn the_list_of_keys_over_a_search_takes_the_keys_and_leads_back_to_it() {
     let lines = session.lines();
     assert_eq!(lines[0], "  dotfiles › KEYS");
     assert!(lines[13].starts_with("  ← back   q close"));
+    let mut without = Session::open(World::new(), 100, 14);
+    without.press_all([Help, Down, Last]);
+    let theme = Session::theme();
+    assert_eq!(drawn(&session, &theme), drawn(&without, &theme));
     assert_eq!(session.press(Leave), []);
     assert!(session.app.is_typing());
     assert_screen(session.lines(), before);
@@ -2530,7 +2948,7 @@ fn a_file_without_a_commit_says_so() {
         ["  COMMITS 0", "    This file has no commit yet", ""]
     );
     search(&mut session, "commit");
-    assert_eq!(session.lines()[3], "    Nothing matches");
+    assert_eq!(session.lines()[2], "    Nothing matches");
 }
 
 #[test]
@@ -2539,10 +2957,11 @@ fn a_search_on_the_page_of_a_file_narrows_its_commits() {
     session.hold = true;
     search(&mut session, "float");
     let lines = session.lines();
-    assert_eq!(lines[2..4], ["  /float▏", "  COMMITS 2"]);
-    assert!(lines[4].starts_with("▎   ● feat(rex): float over the window"));
-    assert!(lines[5].starts_with("    ● refactor(rex): move the float toggle"));
-    assert_eq!(lines[6], "");
+    assert_eq!(typed(&mut session), ["float", "2 matches"]);
+    assert_eq!(lines[2], "  COMMITS 2");
+    assert!(lines[3].starts_with("▎   ● feat(rex): float over the window"));
+    assert!(lines[4].starts_with("    ● refactor(rex): move the float toggle"));
+    assert_eq!(lines[5], "");
     session.press(Down);
     let selected = session.selected();
     session.press(Leave);
@@ -2767,9 +3186,10 @@ fn a_search_on_the_page_of_a_file_finds_its_change() {
     session.press(Last);
     search(&mut session, "float");
     let lines = session.lines();
-    assert_eq!(lines[2..4], ["  /float▏", "  CHANGES 1"]);
-    assert!(lines[4].starts_with("▎   M  .config/rex/float.lua"));
-    assert_eq!(lines[5], "  COMMITS 2");
+    assert_eq!(typed(&mut session), ["float", "3 matches"]);
+    assert_eq!(lines[2], "  CHANGES 1");
+    assert!(lines[3].starts_with("▎   M  .config/rex/float.lua"));
+    assert_eq!(lines[4], "  COMMITS 2");
     session.press(Leave);
     assert!(session.selected().starts_with("M  .config/rex/float.lua"));
 }
@@ -3122,23 +3542,23 @@ fn functions_arrive_while_a_person_types() {
     search(&mut session, "part 1");
     session.press(Last);
     let before = session.lines();
-    assert!(before[7].starts_with("▎   ● feat(rex): float, part 1 "));
+    assert!(before[6].starts_with("▎   ● feat(rex): float, part 1 "));
+    assert_eq!(typed(&mut session), ["part 1", ""], "there can be more");
     session.answer_held();
     assert_eq!(
         session.lines()[2..8],
         before[2..8],
         "no function has the text"
     );
+    assert_eq!(typed(&mut session), ["part 1", "4 matches"]);
 
     let mut session = open_without_functions(with_functions(12), None, 10);
     search(&mut session, "toggle");
-    assert_eq!(
-        session.lines()[2..5],
-        ["  /toggle▏", "    Nothing matches", ""]
-    );
+    assert_eq!(typed(&mut session), ["toggle", ""]);
+    assert_eq!(session.lines()[2..4], ["    Nothing matches", ""]);
     session.answer_held();
-    let lines = session.lines();
-    assert_eq!(lines[3], "  FUNCTIONS 1");
+    assert_eq!(typed(&mut session), ["toggle", "1 match"]);
+    assert_eq!(session.lines()[2], "  FUNCTIONS 1");
     assert!(session.selected().starts_with("toggle"));
 }
 
@@ -3159,7 +3579,6 @@ fn no_row_that_a_search_leaves_moves_when_the_functions_arrive() {
     assert!(session.selected().starts_with("close  "));
 }
 
-/// The line of the search takes one of the four rows.
 #[test]
 fn escape_shows_the_same_rows_also_if_functions_have_arrived_below_them() {
     for text in ["", "part"] {
@@ -3353,13 +3772,13 @@ fn a_search_on_the_page_of_a_file_looks_through_all_commits_and_functions() {
         screen(
             80,
             "
-  dotfiles › .config/rex/float.lua
+  dotfiles › .config/rex/float.lua   Search toggle█ ‖ 2 matches
 ───
-  /toggle▏
   COMMITS 1
 ▎   ● feat(rex): the first toggle ‖ 0000002   12d
   FUNCTIONS 1
       toggle ‖ line  35
+
 
 
 
@@ -3381,7 +3800,8 @@ fn a_search_on_the_page_of_a_file_looks_through_all_commits_and_functions() {
     assert!(selected.starts_with("toggle  ") && selected.ends_with("  line  35"));
     // The row that leads to all commits is none of them.
     search(&mut session, "all");
-    assert_eq!(session.lines()[3], "    Nothing matches");
+    assert_eq!(typed(&mut session), ["all", "0 matches"]);
+    assert_eq!(session.lines()[2], "    Nothing matches");
 }
 
 /// Lines are written above them, and the second one stays selected on its new line.
@@ -3436,7 +3856,7 @@ fn functions_with_japanese_names_keep_the_lines_in_one_column() {
     assert!(lines[16].ends_with("名前とて…   line 144"), "{}", lines[16]);
 
     search(&mut session, "ﾌﾟﾛ");
-    assert_eq!(session.lines()[3], "  FUNCTIONS 1");
+    assert_eq!(session.lines()[2], "  FUNCTIONS 1");
 }
 
 #[test]
@@ -3745,9 +4165,10 @@ fn a_search_on_the_page_of_a_function_narrows_its_commits() {
     let mut session = open_a_function(with_functions(12), 100, 30);
     search(&mut session, "toggle");
     let lines = session.lines();
-    assert_eq!(lines[2..4], ["  /toggle▏", "  COMMITS 2"]);
-    assert!(lines[4].starts_with("▎   ● refactor(rex): move the float toggle"));
-    assert!(lines[5].starts_with("    ● feat(rex): toggle one window"));
+    assert_eq!(typed(&mut session), ["toggle", "2 matches"]);
+    assert_eq!(lines[2], "  COMMITS 2");
+    assert!(lines[3].starts_with("▎   ● refactor(rex): move the float toggle"));
+    assert!(lines[4].starts_with("    ● feat(rex): toggle one window"));
     session.press_all([Down, Leave]);
     assert_eq!(session.lines()[2], "  COMMITS 3");
     assert!(session.selected().starts_with("● feat(rex): toggle one"));
@@ -3852,7 +4273,7 @@ fn a_repository_inside_this_one_has_no_history_here() {
     assert_eq!(session.selected(), "vendor/other/");
     session.press(Open);
     let lines = session.lines();
-    assert_eq!(lines[2], "  /other/▏");
+    assert_eq!(typed(&mut session), ["other/", "1 match"]);
     assert_eq!(
         lines[29],
         "  No history here: this is a separate repository"
@@ -3868,11 +4289,11 @@ fn a_search_on_another_page_narrows_that_page() {
     session.hold = true;
     search(&mut session, "number 5");
     let lines = session.lines();
-    assert_eq!(lines[2], "  /number 5▏");
-    assert!(lines[3].starts_with("▎   ● commit number 5 "));
-    assert!(lines[4].starts_with("    ● commit number 15 "));
-    assert!(lines[17].starts_with("    ● commit number 59 "));
-    assert_eq!(lines[18], "");
+    assert_eq!(typed(&mut session), ["number 5", "15 matches"]);
+    assert!(lines[2].starts_with("▎   ● commit number 5 "));
+    assert!(lines[3].starts_with("    ● commit number 15 "));
+    assert!(lines[16].starts_with("    ● commit number 59 "));
+    assert_eq!(lines[17], "");
     session.press_all([Down; 2]);
     session.press(Leave);
     let lines = session.lines();
@@ -3888,17 +4309,19 @@ fn a_search_on_another_page_narrows_that_page() {
 /// Headings count what is left of them, and what is no row to open goes.
 #[test]
 fn a_search_works_on_every_page_that_has_rows() {
-    for (way, text, expected) in [
+    for (way, text, header, expected) in [
         // A commit: its message goes, and with it the lines that all files have together.
         (
             &[NextGroup, Open][..],
             "docs",
+            "COMMIT  c710ad5   Search docs█ ‖ 1 match",
             &["  FILES 1", "▎   A  docs/rex.md"][..],
         ),
         // A branch that has diverged.
         (
             &[NextGroup, NextGroup, Down, Down, Down, Open],
             "ebi",
+            "BRANCH  ebi   Search ebi█ ‖ 2 matches",
             &[
                 "  COMMITS ONLY HERE 1",
                 "▎   ● add ebi.nvim",
@@ -3910,6 +4333,7 @@ fn a_search_works_on_every_page_that_has_rows() {
         (
             &[Last, Open],
             "steep",
+            "WORKTREE  i13-herdrex-trial   Search steep█ ‖ 1 match",
             &[
                 "  COMMITS ONLY HERE 1",
                 "▎   ● feat(tea): set out two cups",
@@ -3919,12 +4343,20 @@ fn a_search_works_on_every_page_that_has_rows() {
         (
             &[Last, Open],
             "tea.rs",
+            "WORKTREE  i13-herdrex-trial   Search tea.rs█ ‖ 2 matches",
             &[
                 "  CHANGES 1",
                 "▎   M  src/tea.rs",
                 "  CHANGED SINCE MAIN 1",
                 "    A  src/tea.rs",
             ],
+        ),
+        // The history, whose rows have no heading.
+        (
+            &[NextGroup, NextGroup, Up, Open],
+            "number 12",
+            "COMMITS  main   Search number 12█ ‖ 1 match",
+            &["▎   ● commit number 12 ", ""],
         ),
     ] {
         let mut world = World::new();
@@ -3934,8 +4366,9 @@ fn a_search_works_on_every_page_that_has_rows() {
         let page = session.lines();
         search(&mut session, text);
         let lines = session.lines();
-        assert_eq!(lines[0], page[0], "{text}");
-        for (line, expected) in lines[3..].iter().zip(expected) {
+        let header = screen(100, &format!("\n  dotfiles › {header}"));
+        assert_eq!(lines[0], header[0]);
+        for (line, expected) in lines[2..].iter().zip(expected) {
             assert!(line.starts_with(expected), "{text}: {lines:#?}");
         }
         // All rows are back, and the bar may be beside another one.
@@ -3969,8 +4402,8 @@ fn a_refresh_keeps_the_search_of_the_page_it_reads() {
     session.world.lineage.commits.insert(0, new);
     session.refresh();
     let lines = session.lines();
-    assert_eq!(lines[2], "  /tea▏");
-    assert_eq!(lines[5], "  COMMITS ONLY HERE 3");
+    assert_eq!(typed(&mut session), ["tea", "5 matches"]);
+    assert_eq!(lines[4], "  COMMITS ONLY HERE 3");
     assert_eq!(session.selected(), selected);
 }
 
